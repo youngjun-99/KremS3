@@ -113,3 +113,40 @@ func TestConsole(t *testing.T) {
 		}
 	}
 }
+
+func TestTieringAndRedirects(t *testing.T) {
+	t.Setenv("KREMS3_TEST_SECRET", "x")
+	c, err := Parse([]byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tiering.Enabled || c.Tiering.Demote.MaxReads != 5 || time.Duration(c.Tiering.Demote.Window) != 30*24*time.Hour || c.Tiering.Demote.HighWatermark != 0.8 {
+		t.Errorf("tiering defaults %+v", c.Tiering)
+	}
+	for extra, want := range map[string]string{
+		"tiering: {promote: {min_reads: 3}}":                "min_reads",
+		"tiering: {promote: {window: 60d}}":                 "promote.window",
+		"tiering: {demote: {low_watermark: 0.9}}":           "watermarks",
+		"tiering: {request_reserve: 1}":                     "request_reserve",
+		"redirect: {public_buckets: [nope]}":                "public_buckets",
+		"tiering: {enabled: true, demote: {max_reads: 20}}": "",
+	} {
+		_, err := Parse([]byte(sample + extra + "\n"))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v", extra, err)
+		}
+	}
+
+	b := c.Backends[0]
+	b.Redirect.Mode = RedirectPresign
+	b.Defaults()
+	if err := ValidateBackend(b); err != nil || time.Duration(b.Redirect.TTL) != time.Hour {
+		t.Errorf("presign: %v %+v", err, b.Redirect)
+	}
+	for _, r := range []Redirect{{Mode: "x"}, {Mode: RedirectPublic}, {Mode: RedirectPresign, TTL: Duration(100 * time.Hour)}} {
+		b.Redirect = r
+		if ValidateBackend(b) == nil {
+			t.Errorf("accepted %+v", r)
+		}
+	}
+}

@@ -36,6 +36,8 @@ var (
 	ErrFileManaged = errors.New("fleet: this backend is defined in krems3.yaml")
 	// ErrExists refuses a second backend with a name already in use.
 	ErrExists = errors.New("fleet: a backend with this name exists")
+	// ErrNowhereToGo refuses to empty the only backend that takes new objects.
+	ErrNowhereToGo = errors.New("fleet: no other backend takes new objects")
 )
 
 // CheckError is a backend that did not answer a probe the way a reachable,
@@ -67,6 +69,9 @@ type Backend struct {
 	Config config.Backend
 	Client *backend.Client
 	Source Source
+	// Draining backends are being emptied: they serve what they hold and get
+	// nothing new.
+	Draining bool
 }
 
 type state struct {
@@ -199,6 +204,10 @@ func (f *Fleet) reloadLocked(ctx context.Context) error {
 		cfgs = append(cfgs, c)
 		sources[c.Name] = FromConsole
 	}
+	drains, err := f.o.Store.Drains(ctx)
+	if err != nil {
+		return fmt.Errorf("fleet: %w", err)
+	}
 	next := &state{byName: map[string]*Backend{}}
 	var names []string
 	for _, c := range cfgs {
@@ -206,7 +215,8 @@ func (f *Fleet) reloadLocked(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		b := &Backend{Config: c, Client: cl, Source: sources[c.Name]}
+		_, draining := drains[c.Name]
+		b := &Backend{Config: c, Client: cl, Source: sources[c.Name], Draining: draining}
 		next.list = append(next.list, b)
 		next.byName[c.Name] = b
 		names = append(names, c.Name)
@@ -219,6 +229,68 @@ func (f *Fleet) reloadLocked(ctx context.Context) error {
 		return fmt.Errorf("fleet: budget: %w", err)
 	}
 	f.cur.Store(next)
+	return nil
+}
+
+// StartDrain stops new objects from going to a backend and marks it to be
+// emptied; tier.Drainer does the moving.
+func (f *Fleet) StartDrain(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Get(name) == nil {
+		return store.ErrNotFound
+	}
+	other := false
+	for _, b := range f.List() {
+		other = other || (b.Config.Name != name && !b.Draining)
+	}
+	if !other {
+		return ErrNowhereToGo
+	}
+	if err := f.o.Store.StartDrain(ctx, name); err != nil {
+		return err
+	}
+	return f.refreshDrainsLocked(ctx)
+}
+
+// CancelDrain lets a backend take new objects again.
+func (f *Fleet) CancelDrain(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Get(name) == nil {
+		return store.ErrNotFound
+	}
+	if err := f.o.Store.CancelDrain(ctx, name); err != nil {
+		return err
+	}
+	return f.refreshDrainsLocked(ctx)
+}
+
+// RefreshDrains picks up drains another process started or cancelled
+// (`krems3 drain`).
+func (f *Fleet) RefreshDrains(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refreshDrainsLocked(ctx)
+}
+
+func (f *Fleet) refreshDrainsLocked(ctx context.Context) error {
+	drains, err := f.o.Store.Drains(ctx)
+	if err != nil {
+		return fmt.Errorf("fleet: %w", err)
+	}
+	next := &state{byName: map[string]*Backend{}}
+	changed := false
+	for _, b := range f.cur.Load().list {
+		c := *b
+		_, c.Draining = drains[c.Config.Name]
+		changed = changed || c.Draining != b.Draining
+		next.list = append(next.list, &c)
+		next.byName[c.Config.Name] = &c
+	}
+	if changed {
+		f.cur.Store(next)
+	}
 	return nil
 }
 

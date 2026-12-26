@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Object is one live key and the copy that serves it.
@@ -127,29 +128,14 @@ func PrefixEnd(prefix string) (string, bool) {
 	return "", false
 }
 
-// Commit makes obj the live copy of its key, consuming intent. When
-// expectPath is set the commit only happens if the key still points at that
-// path (a tier move racing a client write loses); otherwise the bytes the
-// intent covers are queued for deletion and ErrChanged is returned. The copy
-// obj replaces, if any, is queued for deletion and returned.
-func (s *Store) Commit(ctx context.Context, intentID string, obj *Object, expectPath string) (*Object, error) {
+// Commit makes obj the live copy of its key, consuming intent. The copy obj
+// replaces, if any, is queued for deletion and returned.
+func (s *Store) Commit(ctx context.Context, intentID string, obj *Object) (*Object, error) {
 	var replaced *Object
-	changed := false
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		in, err := intentForUpdate(ctx, tx, s, intentID)
 		if err != nil {
 			return err
-		}
-		if expectPath != "" {
-			cur, err := getForUpdate(ctx, tx, s, obj.Bucket, obj.Key)
-			if err != nil {
-				return err
-			}
-			if cur == nil || cur.Path != expectPath {
-				// Commit the abandonment; the caller learns via ErrChanged.
-				changed = true
-				return abandonIntentTx(ctx, tx, s, in)
-			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM intents WHERE id = ?`, in.ID); err != nil {
 			return err
@@ -160,10 +146,42 @@ func (s *Store) Commit(ctx context.Context, intentID string, obj *Object, expect
 	if err != nil {
 		return nil, err
 	}
-	if changed {
-		return nil, ErrChanged
-	}
 	return replaced, nil
+}
+
+// Relocate points bucket/key at the copy intent covers, leaving everything a
+// client can see about the object as it was. It only happens if the key still
+// points at fromPath: when a client overwrote or deleted the object
+// meanwhile, the new copy is queued for deletion and ErrChanged is returned.
+// The old copy is deleted after keep, for readers already sent to it.
+func (s *Store) Relocate(ctx context.Context, intentID, bucket, key, fromPath string, keep time.Duration) error {
+	changed := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		in, err := intentForUpdate(ctx, tx, s, intentID)
+		if err != nil {
+			return err
+		}
+		cur, err := getForUpdate(ctx, tx, s, bucket, key)
+		if err != nil {
+			return err
+		}
+		if cur == nil || cur.Path != fromPath {
+			// Commit the abandonment; the caller learns via ErrChanged.
+			changed = true
+			return abandonIntentTx(ctx, tx, s, in)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM intents WHERE id = ?`, in.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE objects SET backend = ?, path = ? WHERE bucket = ? AND object_key = ?`, in.Backend, in.Path, bucket, key); err != nil {
+			return err
+		}
+		return enqueueDeleteIn(ctx, tx, s, cur.Backend, cur.Path, cur.Size, keep)
+	})
+	if err == nil && changed {
+		return ErrChanged
+	}
+	return err
 }
 
 // putObjectTx makes obj the live row for its key, queueing the copy it
@@ -198,8 +216,13 @@ func (s *Store) Delete(ctx context.Context, bucket, key string) (*Object, error)
 		if err != nil || cur == nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM objects WHERE bucket = ? AND object_key = ?`, bucket, key); err != nil {
-			return err
+		for _, q := range []string{
+			`DELETE FROM objects WHERE bucket = ? AND object_key = ?`,
+			`DELETE FROM object_heat WHERE bucket = ? AND object_key = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, bucket, key); err != nil {
+				return err
+			}
 		}
 		removed = cur
 		return enqueueDelete(ctx, tx, s, cur.Backend, cur.Path, cur.Size)

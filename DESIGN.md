@@ -35,7 +35,7 @@ R2(핫)와 OCI-A/OCI-B(콜드)를 S3 엔드포인트 하나로 묶는 계층형 
 - UUIDv7은 시간순 → DB 없이 `sync`할 때 같은 키의 복사본이 여럿이면 UUID가 큰 쪽이 최신
 - 사용자 키 최대 길이 = 1024 − (버킷명 + 1) − 37 바이트
 - 덮어쓰기: 새 경로에 다 올린 뒤 DB 포인터를 한 트랜잭션으로 바꾼다. 읽는 쪽은 항상 완전한 옛 버전 또는 새 버전만 본다.
-- 이동(티어링): 새 백엔드에 복사 → `UPDATE ... WHERE path = <읽은 경로>`(compare-and-swap). 그 사이 사용자가 덮어썼으면 포인터를 안 바꾸고 복사본을 버린다 → 새 업로드가 옛 데이터로 덮이는 일이 없음.
+- 이동(티어링·비우기): 새 백엔드에 복사하면서 SHA-256을 대조 → 객체가 아직 읽은 경로를 가리킬 때만 포인터를 바꾼다(compare-and-swap). 그 사이 사용자가 덮어썼으면 포인터를 안 바꾸고 복사본을 버린다 → 새 업로드가 옛 데이터로 덮이는 일이 없음. 옛 복사본은 10분 뒤에 지운다 (방금 리다이렉트로 그 경로를 받은 사람이 있을 수 있음). LastModified와 ETag는 그대로다.
 - 크래시: 중간에 죽으면 DB에 없는 경로만 남는다 → 고아로 판별해 안전하게 삭제.
 - 복구: 파일명 앞 37자(UUID + `_`)를 떼면 원래 키 → `sync`가 버킷만 보고 DB를 다시 만든다.
 
@@ -60,12 +60,12 @@ R2(핫)와 OCI-A/OCI-B(콜드)를 S3 엔드포인트 하나로 묶는 계층형 
 
 ## 데이터 모델 (초안)
 - `objects(bucket, key, backend, path, size, etag, sha256, content_type, meta_json, created_at, updated_at, last_read_at)`
-- `object_heat(bucket, key, day, reads)` — 읽기 횟수는 메모리에서 모았다가 30초마다 upsert
+- `object_heat(bucket, key, day, read_count)` — UTC 날짜별 읽기 횟수. 메모리에서 모았다가 30초마다 upsert하고 `objects.last_read_at`도 같이 갱신. 가장 긴 `window`보다 오래된 날짜는 지운다
 - `intents(id, backend, path, bytes, kind, created_at, upload_id, upload_bytes)` — 업로드 중인 용량 예약. 커밋 시 삭제. `upload_bytes`는 조각이 업로드 예약에서 가져온 몫
 - `multipart_uploads(upload_id, bucket, key, backend, backend_upload_id, path, hint_bytes, reserved_bytes, created_at)` / `multipart_parts(...)` — `reserved_bytes`는 힌트 예약 중 남은 것 (`used_bytes`에 들어 있음)
 - `usage(backend, period, pool, requests, egress_bytes, ingress_bytes)` — 월별 요청 한도
 - `jobs(id, kind, backend, path, attempts, next_at, last_error, created_at)` / `jobs_dead(...)`
-- `drains(backend, state, moved, error, updated_at)`
+- `drains(backend, state, moved_objects, moved_bytes, last_error, started_at, updated_at)` — 행이 있는 동안 그 백엔드에는 새로 쓰지 않는다
 
 ## 작업 큐 (Kafka 대신 DB 테이블)
 "옛 파일 지우기"는 DB 포인터 변경과 **같은 트랜잭션**으로 `jobs`에 넣는다 (transactional outbox).
@@ -81,15 +81,31 @@ Kafka는 DB 트랜잭션에 참여할 수 없어서 "포인터는 바뀌었는�
 - 목록(ListObjects)은 DB에서 답한다 → 백엔드 요청 0건
 
 ## 티어링 워커 (serve 안에서 주기 실행)
-- 내리기(R2→OCI): `created_at`이 `min_age` 이상 지났고 `window` 동안 읽기 `< max_reads`인 객체. 별도로 R2 사용량이 `high_watermark`를 넘으면 가장 식은 것부터 `low_watermark`까지
-- 올리기(OCI→R2): `window` 동안 읽기 `>= min_reads`, R2에 여유가 있을 때
-- OCI 대상 선택: 남은 용량·남은 요청이 더 많은 쪽
+- 기본은 꺼짐. `tiering.enabled: true`일 때만 돈다. 읽기 횟수는 꺼져 있어도 모은다
+- 내리기(R2→OCI): `created_at`이 `min_age` 이상 지났고 `window` 동안 읽기 `< max_reads`인 객체. 별도로 R2 사용량이 `high_watermark`를 넘으면 가장 식은 것부터 `low_watermark`까지 (삭제 대기 중인 복사본은 사용량에서 뺀다). 0바이트 객체는 용량이 안 줄어서 옮기지 않는다
+- 올리기(OCI→R2): `window` 동안 읽기 `>= min_reads`, 옮긴 뒤에도 R2가 `high_watermark` 이하일 때
+- 왔다 갔다 하지 않게: 올리기 조건을 만족하는 객체는 용량이 넘쳐도 내리지 않는다. `promote.min_reads >= demote.max_reads`, `promote.window <= demote.window`가 아니면 설정 오류
+- OCI 대상 선택: 남은 용량 비율과 남은 요청 비율 중 작은 값이 가장 큰 쪽
+- 이동은 월 요청 한도의 `request_reserve`(기본 20%)를 클라이언트 몫으로 남긴다. 단, 올릴 때 OCI에서 읽는 요청에는 적용하지 않는다 (한 번 읽어서 앞으로의 읽기를 줄이므로)
+- 한 번에 백엔드·방향마다 최대 500개. 실패한 객체는 6시간 뒤에 다시 시도하고, 연속 3번 실패하면 그 회차를 멈춘다
+- 5GiB가 넘는 객체는 multipart로 옮긴다
 - 이동 비용: 내리기 = R2 GET 1 + OCI PUT 1, 올리기 = OCI GET 1 + R2 PUT 1
+
+## 비우기 (drain)
+- 백엔드를 빼기 전에 콘솔의 **비우기**나 `krems3 drain -backend NAME`으로 표시한다. 옮기는 일은 `serve`가 1분마다 하고, 명령으로 표시한 것도 1분 안에 알아챈다. 재시작해도 이어서 한다
+- 표시한 순간부터 새 객체·복사·multipart 업로드는 다른 백엔드로 간다. 이미 시작한 multipart는 그 자리에서 끝난 뒤 옮긴다
+- 대상: 같은 계층 먼저, 그다음 다른 계층. 티어링과 달리 `request_reserve`를 남기지 않는다 (사람이 시킨 일이므로)
+- 자리가 없거나 요청 한도가 떨어지면 이유를 남기고 기다렸다가 이어서 한다
+- 객체·업로드·예약·작업이 하나도 없으면 `drained`. 그 뒤에 콘솔에서 삭제하거나 `krems3.yaml`에서 뺀다
 
 ## 리다이렉트
 - `mode: presign` — R2 S3 엔드포인트 presigned URL. 서명 시각을 TTL 단위로 고정해 같은 시간대엔 같은 URL → 브라우저 캐시가 먹힘
 - `mode: public` — R2 버킷을 Cloudflare 커스텀 도메인에 공개. Cloudflare 캐시 히트는 Class B로도 안 잡힘
-- 302 응답 시점에 읽기 횟수를 센다
+- `mode`가 없으면 게이트웨이가 흘려준다. 백엔드에 `Content-Encoding`을 저장하지 않으므로 그 헤더가 있는 객체도 흘려준다
+- 302에는 `Cache-Control: no-cache`를 붙인다 → 덮어쓰거나 옮긴 뒤에도 옛 주소로 가지 않는다. 브라우저가 캐시하는 것은 R2의 응답
+- 302 응답 시점에 읽기 횟수를 세고, 백엔드의 GetObject 한도에서도 1건을 뺀다 (브라우저나 Cloudflare 캐시로 끝난 요청까지 세므로 실제보다 많게 잡힌다)
+- 서명 없이 읽을 수 있는 버킷은 `redirect.public_buckets`에 적은 것뿐이다. 나머지는 S3 요청처럼 서명(헤더나 presigned)이 있어야 한다
+- HEAD는 DB에서 답한다
 
 ## 설정 예시
 ```yaml
@@ -129,8 +145,12 @@ backends:
     bucket: krems3-cold
     quota_bytes: 9.5GiB
     request_pools: [{name: all, ops: ["*"], limit: 45000}]
+redirect:
+  public_buckets: [images]
 tiering:
+  enabled: true
   interval: 10m
+  request_reserve: 0.2
   demote: {min_age: 168h, window: 720h, max_reads: 5, high_watermark: 0.8, low_watermark: 0.6}
   promote: {window: 168h, min_reads: 50}
 ```
@@ -138,7 +158,7 @@ tiering:
 ## 단계
 1. ✅ (2026-11-08) 뼈대: 설정, DB(SQLite/MySQL 마이그레이션), 백엔드 클라이언트, SigV4 인증(헤더 + presigned), PUT/GET/HEAD/DELETE/ListObjectsV2, `<UUIDv7>_파일명` 저장 경로, 용량 예약, 요청 한도
 2. ✅ (2026-11-08) multipart(UploadPartCopy·ListParts·ListMultipartUploads 포함), 작업 큐(삭제·업로드 취소 재시도), `sync`
-3. 리다이렉트 엔드포인트, 읽기 횟수 추적, 티어링 워커
-4. `drain`, Prometheus 메트릭, 배포(arm-01 systemd, 인스턴스 서브넷 서비스 게이트웨이 경로)
+3. ✅ (2026-12-26) 리다이렉트 엔드포인트, 읽기 횟수 추적, 티어링 워커, `drain`
+4. Prometheus 메트릭
 
 테스트: 인메모리 S3(gofakes3) 백엔드 3개로 통합 테스트, SQLite·MySQL 둘 다.

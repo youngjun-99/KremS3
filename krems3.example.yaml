@@ -37,6 +37,9 @@ backends:
         ops: [GetObject, HeadObject]
         limit: 9000000
     period: {reset_day: 1, timezone: UTC}
+    # GET /-/r/<버킷>/<키>를 이 버킷으로 바로 보낸다 (없으면 게이트웨이가 흘려준다)
+    # redirect: {mode: presign, ttl: 1h}                      # 서명 URL
+    # redirect: {mode: public, url: https://img.example.com}  # 버킷에 연결한 공개 도메인
 
   # 콜드: 남은 용량이 많은 쪽부터
   - name: oci-a
@@ -65,6 +68,23 @@ multipart:
   reserve: 1GiB                # 새 multipart 업로드를 받으려면 백엔드에 남아 있어야 하는 용량
                                # (--metadata krems3-size=<바이트>로 크기를 알려 주면 그 크기만 있으면 됨)
   ttl: 7d                      # 이보다 오래 안 끝난 업로드는 취소
+
+# redirect:
+#   public_buckets: [images]   # /-/r/ 주소를 서명 없이 읽게 할 버킷
+
+tiering:                       # hot과 cold 사이 자동 이동
+  enabled: false
+  interval: 10m
+  request_reserve: 0.2         # 월 요청 한도 중 옮기는 데 쓰지 않고 남길 비율
+  demote:                      # hot → cold: min_age가 지났고 window 동안 max_reads번 미만 읽음
+    min_age: 7d
+    window: 30d
+    max_reads: 5
+    high_watermark: 0.8        # hot이 이만큼 차면 가장 안 읽힌 것부터
+    low_watermark: 0.6         # 여기까지 내린다
+  promote:                     # cold → hot: window 동안 min_reads번 이상 읽음
+    window: 7d
+    min_reads: 50
 
 jobs:
   interval: 5s                 # 삭제 작업 큐 주기

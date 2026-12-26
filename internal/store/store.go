@@ -455,4 +455,44 @@ var migrations = []struct{ sqlite, mysql []string }{
 			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
 		},
 	},
+	{ // 7: reads per object and day (what tiering decides on), and backends being emptied
+		sqlite: []string{
+			`CREATE TABLE IF NOT EXISTS object_heat (
+				bucket TEXT NOT NULL,
+				object_key TEXT NOT NULL,
+				day INTEGER NOT NULL,
+				read_count INTEGER NOT NULL,
+				PRIMARY KEY (bucket, object_key, day)
+			) WITHOUT ROWID`,
+			`CREATE INDEX IF NOT EXISTS object_heat_day ON object_heat (day)`,
+			`CREATE TABLE IF NOT EXISTS drains (
+				backend TEXT NOT NULL PRIMARY KEY,
+				state TEXT NOT NULL,
+				moved_objects INTEGER NOT NULL DEFAULT 0,
+				moved_bytes INTEGER NOT NULL DEFAULT 0,
+				last_error TEXT NOT NULL,
+				started_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+		},
+		mysql: []string{
+			`CREATE TABLE IF NOT EXISTS object_heat (
+				bucket VARCHAR(63) NOT NULL,
+				object_key VARBINARY(1024) NOT NULL,
+				day INT NOT NULL,
+				read_count BIGINT NOT NULL,
+				PRIMARY KEY (bucket, object_key, day),
+				INDEX object_heat_day (day)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
+			`CREATE TABLE IF NOT EXISTS drains (
+				backend VARCHAR(64) NOT NULL PRIMARY KEY,
+				state VARCHAR(16) NOT NULL,
+				moved_objects BIGINT NOT NULL DEFAULT 0,
+				moved_bytes BIGINT NOT NULL DEFAULT 0,
+				last_error TEXT NOT NULL,
+				started_at BIGINT NOT NULL,
+				updated_at BIGINT NOT NULL
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
+		},
+	},
 }

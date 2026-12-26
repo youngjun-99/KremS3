@@ -36,6 +36,8 @@ type Server struct {
 	log      *slog.Logger
 	started  time.Time
 	wakeJobs func()
+	noteRead func(bucket, key string)
+	public   map[string]bool // buckets /-/r/ serves without a signature
 	Now      func() time.Time
 
 	mu      sync.Mutex
@@ -48,7 +50,8 @@ type Options struct {
 	Budget   *budget.Budget
 	Fleet    *fleet.Fleet // the backends; may change while krems3 runs
 	Logger   *slog.Logger
-	WakeJobs func() // called when copies are queued for deletion
+	WakeJobs func()                   // called when copies are queued for deletion
+	NoteRead func(bucket, key string) // called for every object read a backend serves
 }
 
 func New(o Options) *Server {
@@ -61,6 +64,8 @@ func New(o Options) *Server {
 		log:      o.Logger,
 		started:  time.Now().UTC(),
 		wakeJobs: o.WakeJobs,
+		noteRead: o.NoteRead,
+		public:   map[string]bool{},
 		Now:      time.Now,
 		mpuFail:  map[string]mpuFailure{},
 	}
@@ -70,8 +75,14 @@ func New(o Options) *Server {
 	if s.wakeJobs == nil {
 		s.wakeJobs = func() {}
 	}
+	if s.noteRead == nil {
+		s.noteRead = func(string, string) {}
+	}
 	for _, b := range o.Config.Buckets {
 		s.buckets[b] = true
+	}
+	for _, b := range o.Config.Redirect.PublicBuckets {
+		s.public[b] = true
 	}
 	keys := map[string]string{}
 	for _, k := range o.Config.Auth.Keys {
@@ -149,6 +160,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, trusted bool) (st
 	if r.URL.Path == "/-/healthz" {
 		w.Write([]byte("ok\n"))
 		return "Health", nil
+	}
+
+	if path, ok := strings.CutPrefix(r.URL.Path, readPrefix); ok {
+		return "Read", s.read(w, r, path)
 	}
 
 	q := sigv4.ParseQuery(r.URL.RawQuery)
@@ -291,7 +306,8 @@ func hasSubresource(q map[string][]string) bool {
 }
 
 // placement lists backends to try for a new copy of size bytes: hot backends
-// in config order, then cold ones with the most free space first.
+// in config order, then cold ones with the most free space first. Backends
+// being emptied are left out.
 func (s *Server) placement(ctx context.Context) ([]*Backend, map[string]int64, error) {
 	used, err := s.st.UsedBytes(ctx)
 	if err != nil {
@@ -299,6 +315,9 @@ func (s *Server) placement(ctx context.Context) ([]*Backend, map[string]int64, e
 	}
 	var hot, cold []*Backend
 	for _, b := range s.fleet.List() {
+		if b.Draining {
+			continue
+		}
 		if b.Config.Tier == config.Hot {
 			hot = append(hot, b)
 		} else {

@@ -155,6 +155,7 @@ func (s *Store) DeleteBackendRecord(ctx context.Context, name string) error {
 		for _, q := range []string{
 			`DELETE FROM backends WHERE name = ?`,
 			`DELETE FROM backend_state WHERE name = ?`,
+			`DELETE FROM drains WHERE backend = ?`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, name); err != nil {
 				return err

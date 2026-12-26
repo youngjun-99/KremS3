@@ -28,7 +28,7 @@ func testStores(t *testing.T) map[string]*Store {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"objects", "backend_state", "intents", "jobs", "jobs_dead", "usage_counters", "multipart_parts", "multipart_uploads", "backends"} {
+		for _, tbl := range []string{"objects", "backend_state", "intents", "jobs", "jobs_dead", "usage_counters", "multipart_parts", "multipart_uploads", "backends", "object_heat", "drains"} {
 			if _, err := m.db.Exec("DELETE FROM " + tbl); err != nil {
 				t.Fatal(err)
 			}
@@ -63,7 +63,7 @@ func put(t *testing.T, s *Store, id, backend, key string, size int64) *Object {
 	now := s.nowMs()
 	obj := &Object{Bucket: "images", Key: key, Backend: backend, Path: path, Size: size, ETag: "e", ContentType: "image/jpeg",
 		Meta: map[string]string{"Cache-Control": "max-age=60"}, CreatedAt: now, UpdatedAt: now}
-	if _, err := s.Commit(ctx, id, obj, ""); err != nil {
+	if _, err := s.Commit(ctx, id, obj); err != nil {
 		t.Fatal(err)
 	}
 	return obj
@@ -121,10 +121,8 @@ func TestSpaceAndJobs(t *testing.T) {
 			if err := s.Reserve(ctx, "mv1", "oci-a", 1000, 200, "images/mv1_cat.jpg", "move"); err != nil {
 				t.Fatal(err)
 			}
-			moved := *o
-			moved.Backend, moved.Path = "oci-a", "images/mv1_cat.jpg"
 			put(t, s, "id5", "r2", "cat.jpg", 100) // the client write
-			if _, err := s.Commit(ctx, "mv1", &moved, o.Path); !errors.Is(err, ErrChanged) {
+			if err := s.Relocate(ctx, "mv1", "images", "cat.jpg", o.Path, 0); !errors.Is(err, ErrChanged) {
 				t.Fatalf("stale move: %v", err)
 			}
 			cur, _ := s.Get(ctx, "images", "cat.jpg")

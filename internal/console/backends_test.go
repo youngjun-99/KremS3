@@ -171,3 +171,72 @@ func TestBackendsFromTheConsole(t *testing.T) {
 		}
 	})
 }
+
+func TestDrainFromTheConsole(t *testing.T) {
+	forEachDB(t, opts{extra: "tiering: {enabled: true}\n"}, func(t *testing.T, h *harness) {
+		ctx := context.Background()
+		admin := h.admin()
+		viewer, _ := h.newUser(admin, "eve", "viewer")
+		viewer.expectErr(403, "forbidden", "POST", "/api/backends/r2/drain", nil)
+		admin.expectErr(404, "not_found", "POST", "/api/backends/nope/drain", nil)
+
+		admin.expect(201, "PUT", objPath("/api/object", "images", "a"), "abc")
+		var ov overview
+		admin.expect(200, "GET", "/api/overview", nil).decode(t, &ov)
+		if ov.Backends[0].Drain != nil || !ov.Tiering.Enabled || ov.Tiering.RanAt != 0 {
+			t.Fatalf("before %+v", ov)
+		}
+
+		// Backends in krems3.yaml can be drained too: only then can they be
+		// taken out of the file.
+		admin.expect(204, "POST", "/api/backends/r2/drain", nil)
+		admin.expect(204, "POST", "/api/backends/oci-a/drain", nil)
+		admin.expectErr(409, "nowhere_to_drain", "POST", "/api/backends/oci-b/drain", nil)
+		admin.expect(204, "DELETE", "/api/backends/oci-a/drain", nil)
+		if err := h.app.Drainer.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.app.Tiering.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		viewer.expect(200, "GET", "/api/overview", nil).decode(t, &ov)
+		if d := ov.Backends[0].Drain; d == nil || d.State != "draining" || d.MovedObjects != 1 || d.Objects != 0 || d.Jobs != 1 {
+			t.Fatalf("draining %+v", d)
+		}
+		if ov.Backends[1].Drain != nil || ov.Tiering.RanAt == 0 {
+			t.Fatalf("after %+v", ov)
+		}
+	})
+}
+
+func TestRedirectSettings(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "krems3.key")
+	forEachDB(t, opts{extra: fmt.Sprintf("secrets: {key_file: %q}\n", keyFile)}, func(t *testing.T, h *harness) {
+		admin := h.admin()
+		body := func(redirect map[string]any) map[string]any {
+			return map[string]any{
+				"name": "extra", "provider": "s3", "tier": "hot", "endpoint": fakeBucket(t, "extra"), "region": "auto", "bucket": "extra",
+				"access_key_id": "k", "secret_access_key": "s", "quota_bytes": 1 << 20, "redirect": redirect,
+			}
+		}
+		admin.expectErr(400, "invalid", "POST", "/api/backends", body(map[string]any{"mode": "elsewhere"}))
+		admin.expectErr(400, "invalid", "POST", "/api/backends", body(map[string]any{"mode": "public", "url": "img.example.com"}))
+		admin.expectErr(400, "invalid", "POST", "/api/backends", body(map[string]any{"mode": "presign", "ttl_minutes": 60 * 24 * 7}))
+
+		var got struct {
+			Redirect struct {
+				Mode       string `json:"mode"`
+				TTLMinutes int64  `json:"ttl_minutes"`
+				URL        string `json:"url"`
+			} `json:"redirect"`
+		}
+		admin.expect(201, "POST", "/api/backends", body(map[string]any{"mode": "presign"})).decode(t, &got)
+		if got.Redirect.Mode != "presign" || got.Redirect.TTLMinutes != 60 {
+			t.Fatalf("created %+v", got)
+		}
+		admin.expect(200, "PATCH", "/api/backends/extra", body(map[string]any{"mode": "public", "url": "https://img.example.com"})).decode(t, &got)
+		if got.Redirect.Mode != "public" || got.Redirect.URL != "https://img.example.com" {
+			t.Fatalf("updated %+v", got)
+		}
+	})
+}

@@ -52,7 +52,22 @@ export interface Backend {
   pools: Pool[];
   ingress_bytes: number;
   egress_bytes: number;
+  drain: Drain | null; // null unless the backend is being emptied
 }
+
+/** How far emptying a backend has come. */
+export interface Drain {
+  state: "draining" | "drained";
+  moved_objects: number;
+  moved_bytes: number;
+  objects: number; // still to move
+  uploads: number; // unfinished ones it still waits for
+  jobs: number; // old copies waiting to be deleted
+  last_error: string; // "", "no_space", "no_requests" or a move's error
+  started_at: number;
+}
+
+export type RedirectMode = "" | "presign" | "public";
 
 /** A backend's settings as the console edits them (GET/POST/PATCH /api/backends). */
 export interface PoolSettings {
@@ -75,6 +90,7 @@ export interface BackendSettings {
   unmetered: string[];
   request_pools: PoolSettings[];
   period: { reset_day: number; timezone: string };
+  redirect: { mode: RedirectMode; ttl_minutes: number; url: string };
 }
 
 export interface Overview {
@@ -85,6 +101,7 @@ export interface Overview {
   backends: Backend[];
   jobs: { queued: number; dead: number };
   uploads: { in_progress: number; bytes: number };
+  tiering: { enabled: boolean; ran_at: number; demoted: number; promoted: number; error: string };
 }
 
 export interface BucketInfo {
@@ -249,10 +266,11 @@ const ERROR_KEYS: Partial<Record<string, MsgKey>> = {
   backend_check_failed: "errBackendCheck",
   backend_in_use: "errBackendInUse",
   file_managed: "errFileManaged",
+  nowhere_to_drain: "errNowhereToDrain",
 };
 
 /** Codes whose localized text says it all — the server detail is dropped. */
-const SELF_EXPLANATORY = new Set(["network", "aborted", "unauthorized", "password_change_required"]);
+const SELF_EXPLANATORY = new Set(["network", "aborted", "unauthorized", "password_change_required", "nowhere_to_drain"]);
 
 /**
  * Maps any thrown value to a localized message key plus the server's own
@@ -380,6 +398,8 @@ export const api = {
   updateBackend: (name: string, input: BackendSettings & { skip_check?: boolean }) =>
     req<BackendSettings>("PATCH", `/api/backends/${encodeURIComponent(name)}`, input),
   deleteBackend: (name: string) => req<void>("DELETE", `/api/backends/${encodeURIComponent(name)}`),
+  startDrain: (name: string) => req<void>("POST", `/api/backends/${encodeURIComponent(name)}/drain`),
+  cancelDrain: (name: string) => req<void>("DELETE", `/api/backends/${encodeURIComponent(name)}/drain`),
 
   // overview
   overview: () => req<Overview>("GET", "/api/overview"),

@@ -119,7 +119,7 @@ func wipeMySQL(t *testing.T, dsn string) {
 	}
 	defer db.Close()
 	for _, tbl := range []string{"objects", "backend_state", "intents", "jobs", "jobs_dead", "usage_counters",
-		"multipart_uploads", "multipart_parts", "console_users", "console_identities", "console_sessions", "backends"} {
+		"multipart_uploads", "multipart_parts", "console_users", "console_identities", "console_sessions", "backends", "object_heat", "drains"} {
 		if _, err := db.Exec("DELETE FROM " + tbl); err != nil {
 			t.Fatal(err)
 		}
@@ -216,6 +216,7 @@ func (h *harness) newConsole() *console.Console {
 	c, err := console.New(context.Background(), console.Options{
 		Config: h.app.Config, Store: h.app.Store, Budget: h.app.Budget, Gateway: h.app.Gateway,
 		Version: "test", StartedAt: time.UnixMilli(1_700_000_000_000), Logger: h.app.Log, WakeJobs: h.app.Jobs.Wake,
+		WakeDrain: h.app.Drainer.Wake, Tiering: h.app.Tiering.Status,
 		BcryptCost: bcrypt.MinCost, Now: h.clock.Now, UI: ui,
 	})
 	if err != nil {

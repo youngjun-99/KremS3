@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, errorText, type BackendSettings, type PoolSettings, type Provider, type Tier } from "../api";
+import { api, errorText, type BackendSettings, type PoolSettings, type Provider, type RedirectMode, type Tier } from "../api";
 import { useLang } from "../i18n";
 import { ConfirmDialog, ErrorLine, Field, Modal, Segmented } from "../ui";
 
@@ -85,6 +85,9 @@ export function BackendModal({
   const [unmetered, setUnmetered] = useState<string[]>(initial?.unmetered ?? preset("oci").unmetered);
   const [resetDay, setResetDay] = useState(String(initial?.period.reset_day ?? 1));
   const [timezone, setTimezone] = useState(initial?.period.timezone ?? "UTC");
+  const [redirect, setRedirect] = useState<RedirectMode>(initial?.redirect.mode ?? "");
+  const [redirectTtl, setRedirectTtl] = useState(String(initial?.redirect.ttl_minutes || 60));
+  const [redirectUrl, setRedirectUrl] = useState(initial?.redirect.url ?? "");
   const [check, setCheck] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -110,7 +113,8 @@ export function BackendModal({
     !!bucket.trim() &&
     !!accessKey.trim() &&
     (editing || !!secret) &&
-    quota > 0;
+    quota > 0 &&
+    (redirect !== "public" || !!redirectUrl.trim());
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,6 +132,11 @@ export function BackendModal({
       unmetered,
       request_pools: pools,
       period: { reset_day: Number(resetDay) || 1, timezone: timezone.trim() || "UTC" },
+      redirect: {
+        mode: redirect,
+        ttl_minutes: redirect === "presign" ? Number(redirectTtl) || 60 : 0,
+        url: redirect === "public" ? redirectUrl.trim() : "",
+      },
       skip_check: !check,
     };
     if (secret) body.secret_access_key = secret;
@@ -369,6 +378,50 @@ export function BackendModal({
               ))}
             </div>
           </fieldset>
+        )}
+
+        <div className="mb-5">
+          <p className="label mb-2">{t("redirectLabel")}</p>
+          <Segmented<RedirectMode>
+            value={redirect}
+            options={[
+              { id: "", label: t("redirectOff") },
+              { id: "presign", label: t("redirectPresign") },
+              { id: "public", label: t("redirectPublic") },
+            ]}
+            onChange={setRedirect}
+          />
+          <p className="mt-1.5 max-w-[64ch] text-xs text-muted">{t("redirectHelp")}</p>
+        </div>
+        {redirect === "presign" && (
+          <Field label={t("redirectTtl")} hint={t("redirectTtlHint")}>
+            <input
+              className="field tabular-nums"
+              name="redirect-ttl"
+              type="number"
+              inputMode="numeric"
+              min="1"
+              max="5040"
+              step="1"
+              value={redirectTtl}
+              onChange={(e) => setRedirectTtl(e.target.value)}
+            />
+          </Field>
+        )}
+        {redirect === "public" && (
+          <Field label={t("redirectUrl")} hint={t("redirectUrlHint")}>
+            <input
+              className="field font-mono"
+              name="redirect-url"
+              type="url"
+              inputMode="url"
+              value={redirectUrl}
+              onChange={(e) => setRedirectUrl(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="https://img.example.com…"
+            />
+          </Field>
         )}
 
         <label className="mb-5 flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-ink">

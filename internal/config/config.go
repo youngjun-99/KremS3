@@ -25,6 +25,8 @@ type Config struct {
 	Backends  []Backend `yaml:"backends"`
 	Jobs      Jobs      `yaml:"jobs"`
 	Multipart Multipart `yaml:"multipart"`
+	Redirect  Redirects `yaml:"redirect"`
+	Tiering   Tiering   `yaml:"tiering"`
 	Console   Console   `yaml:"console"`
 	Secrets   Secrets   `yaml:"secrets"`
 	Log       Log       `yaml:"log"`
@@ -91,6 +93,82 @@ type Multipart struct {
 	TTL     Duration `yaml:"ttl"`     // uploads older than this are aborted; default 7d
 }
 
+// Redirects configures GET /-/r/<bucket>/<key>, which sends readers straight
+// to backends that have a redirect mode set.
+type Redirects struct {
+	// PublicBuckets can be read there without a signature. Every other bucket
+	// needs a signed (or presigned) request, as the S3 API does.
+	PublicBuckets []string `yaml:"public_buckets"`
+}
+
+// Tiering moves objects between hot and cold backends by how often they are
+// read. It is off unless Enabled.
+type Tiering struct {
+	Enabled  bool     `yaml:"enabled"`
+	Interval Duration `yaml:"interval"` // default 10m
+	// RequestReserve is the fraction of a backend's monthly requests that
+	// moves leave for clients; default 0.2.
+	RequestReserve float64 `yaml:"request_reserve"`
+	Demote         Demote  `yaml:"demote"`
+	Promote        Promote `yaml:"promote"`
+}
+
+// Demote says what moves from hot to cold: objects older than MinAge read
+// fewer than MaxReads times within Window. A hot backend fuller than
+// HighWatermark also gives up its coldest objects until it is down to
+// LowWatermark.
+type Demote struct {
+	MinAge        Duration `yaml:"min_age"`        // default 7d
+	Window        Duration `yaml:"window"`         // default 30d
+	MaxReads      int64    `yaml:"max_reads"`      // default 5
+	HighWatermark float64  `yaml:"high_watermark"` // default 0.8
+	LowWatermark  float64  `yaml:"low_watermark"`  // default 0.6
+}
+
+// Promote says what moves from cold to hot: objects read at least MinReads
+// times within Window, while the hot backend is below the high watermark.
+type Promote struct {
+	Window   Duration `yaml:"window"`    // default 7d
+	MinReads int64    `yaml:"min_reads"` // default 50
+}
+
+func (t *Tiering) defaults() {
+	setDefault(&t.Interval, Duration(10*time.Minute))
+	setDefault(&t.RequestReserve, 0.2)
+	setDefault(&t.Demote.MinAge, Duration(7*24*time.Hour))
+	setDefault(&t.Demote.Window, Duration(30*24*time.Hour))
+	setDefault(&t.Demote.MaxReads, 5)
+	setDefault(&t.Demote.HighWatermark, 0.8)
+	setDefault(&t.Demote.LowWatermark, 0.6)
+	setDefault(&t.Promote.Window, Duration(7*24*time.Hour))
+	setDefault(&t.Promote.MinReads, 50)
+}
+
+func setDefault[T comparable](v *T, def T) {
+	var zero T
+	if *v == zero {
+		*v = def
+	}
+}
+
+func (t Tiering) validate() error {
+	d, p := t.Demote, t.Promote
+	switch {
+	case t.Interval < 0 || d.MinAge < 0 || d.Window < 0 || p.Window < 0:
+		return fmt.Errorf("tiering: durations must be positive")
+	case t.RequestReserve < 0 || t.RequestReserve >= 1:
+		return fmt.Errorf("tiering.request_reserve must be at least 0 and below 1")
+	case d.MaxReads < 0 || p.MinReads < 0:
+		return fmt.Errorf("tiering: max_reads and min_reads must be positive")
+	case d.LowWatermark < 0 || d.LowWatermark > d.HighWatermark || d.HighWatermark > 1:
+		return fmt.Errorf("tiering.demote: watermarks must satisfy 0 <= low_watermark <= high_watermark <= 1")
+	case p.MinReads < d.MaxReads || p.Window > d.Window:
+		// Otherwise an object could qualify for both and move back and forth.
+		return fmt.Errorf("tiering: promote.min_reads must be at least demote.max_reads, and promote.window at most demote.window")
+	}
+	return nil
+}
+
 type Database struct {
 	// DSN is empty for SQLite at ./krems3.db, "sqlite:<path>" for SQLite
 	// elsewhere, or "mysql://user:pass@tcp(host:3306)/db" for MySQL.
@@ -129,6 +207,42 @@ type Backend struct {
 	Unmetered       []string `yaml:"unmetered" json:"unmetered"`
 	RequestPools    []Pool   `yaml:"request_pools" json:"request_pools"`
 	Period          Period   `yaml:"period" json:"period"`
+	Redirect        Redirect `yaml:"redirect,omitempty" json:"redirect"`
+}
+
+// Redirect modes.
+const (
+	RedirectPresign = "presign" // to a presigned URL of the backend's S3 endpoint
+	RedirectPublic  = "public"  // to the bucket's public address, such as an R2 custom domain
+)
+
+// Redirect says how GET /-/r/ sends readers to a backend's own copy. Without
+// a Mode, krems3 streams the bytes itself.
+type Redirect struct {
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	// TTL is how long presign hands out the same URL, so browsers can cache
+	// it; each URL works for one to two TTLs. Default 1h.
+	TTL Duration `yaml:"ttl,omitempty" json:"ttl,omitempty"`
+	URL string   `yaml:"url,omitempty" json:"url,omitempty"` // public: https://img.example.com
+}
+
+func (r Redirect) validate() error {
+	switch r.Mode {
+	case "":
+	case RedirectPresign:
+		// S3 presigned URLs last 7 days at most, and one is good for two TTLs.
+		if d := time.Duration(r.TTL); d < time.Minute || d > 84*time.Hour {
+			return fmt.Errorf("redirect.ttl must be between 1m and 84h")
+		}
+	case RedirectPublic:
+		u, err := url.Parse(r.URL)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("redirect.url: %q must be the bucket's public address, such as https://img.example.com", r.URL)
+		}
+	default:
+		return fmt.Errorf("redirect.mode must be presign or public")
+	}
+	return nil
 }
 
 // Providers the console knows how to fill in.
@@ -204,6 +318,22 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 // MarshalYAML writes a duration the way Go prints one ("12h0m0s"), which
 // ParseDuration reads back.
 func (d Duration) MarshalYAML() (any, error) { return time.Duration(d).String(), nil }
+
+// MarshalJSON and UnmarshalJSON use the same text as YAML, for backend
+// settings kept in the database.
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return []byte(strconv.Quote(time.Duration(d).String())), nil
+}
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return fmt.Errorf("invalid duration %s", b)
+	}
+	v, err := ParseDuration(s)
+	*d = Duration(v)
+	return err
+}
 
 func ParseDuration(s string) (time.Duration, error) {
 	if days, ok := strings.CutSuffix(s, "d"); ok {
@@ -300,6 +430,7 @@ func (c *Config) defaults() {
 	if c.Secrets.KeyFile == "" {
 		c.Secrets.KeyFile = legacy.File("krems3.key", "darak.key")
 	}
+	c.Tiering.defaults()
 	for i := range c.Backends {
 		c.Backends[i].Defaults()
 	}
@@ -318,6 +449,9 @@ func (b *Backend) Defaults() {
 	}
 	if b.Period.Timezone == "" {
 		b.Period.Timezone = "UTC"
+	}
+	if b.Redirect.Mode == RedirectPresign && b.Redirect.TTL == 0 {
+		b.Redirect.TTL = Duration(time.Hour)
 	}
 	if b.Unmetered == nil {
 		b.Unmetered = []string{}
@@ -367,6 +501,14 @@ func (c *Config) validate() error {
 		}
 		seen[b] = true
 	}
+	for _, b := range c.Redirect.PublicBuckets {
+		if !seen[b] {
+			return fmt.Errorf("redirect.public_buckets: %q is not in buckets", b)
+		}
+	}
+	if err := c.Tiering.validate(); err != nil {
+		return err
+	}
 	names := map[string]bool{}
 	for _, b := range c.Backends {
 		if names[b.Name] {
@@ -408,6 +550,9 @@ func ValidateBackend(b Backend) error {
 	}
 	if _, err := time.LoadLocation(b.Period.Timezone); err != nil {
 		return fmt.Errorf("backend %s: period.timezone: %w", b.Name, err)
+	}
+	if err := b.Redirect.validate(); err != nil {
+		return fmt.Errorf("backend %s: %w", b.Name, err)
 	}
 	for _, op := range b.Unmetered {
 		if !validOp(op) {

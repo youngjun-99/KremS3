@@ -66,7 +66,34 @@ KremS3는 v0.4까지 darak이라는 이름이었다. 예전 이름도 계속 인
 
 목록·HEAD·ListParts·ListMultipartUploads는 DB에서 답해서 백엔드 요청이 0건이다.
 
-아직 없음: 리다이렉트, 티어링, drain (DESIGN.md 3·4단계).
+아직 없음: Prometheus 메트릭 (DESIGN.md 4단계).
+
+## 자동 계층 이동
+읽기가 줄어든 객체를 hot에서 cold로 옮기고, 다시 자주 읽히면 hot으로 되돌린다. 기본은 꺼져 있고 `krems3.yaml`에서 켠다.
+```yaml
+tiering:
+  enabled: true
+  demote: {min_age: 7d, window: 30d, max_reads: 5, high_watermark: 0.8, low_watermark: 0.6}
+  promote: {window: 7d, min_reads: 50}
+```
+- 위 값이 기본값이다: 7일 넘은 객체를 30일 동안 5번 미만 읽었으면 cold로, 7일 동안 50번 이상 읽었으면 hot으로. hot이 80%를 넘으면 가장 안 읽힌 것부터 60%까지 내린다.
+- 옮기는 데 드는 요청은 백엔드마다 월 한도의 20%(`request_reserve`)를 남기고 멈춘다.
+- 옮겨도 키, ETag, LastModified는 그대로다. 마지막 실행 결과는 콘솔 대시보드에 나온다.
+
+## 다운로드 리다이렉트
+`GET /-/r/<버킷>/<키>`는 객체가 있는 백엔드로 바로 보내는(302) 읽기 전용 주소다. 이미지처럼 브라우저가 직접 받는 파일에 쓴다. S3 API(`GetObject`)는 지금처럼 게이트웨이가 흘려준다.
+- 백엔드마다 콘솔의 백엔드 편집 화면이나 `krems3.yaml`의 `redirect`로 켠다. 켜지 않은 백엔드(예: OCI)의 객체는 같은 주소에서 게이트웨이가 흘려준다.
+  - `{mode: presign, ttl: 1h}`: 서명 URL. 1시간 동안 같은 URL이라 브라우저 캐시가 먹힌다. URL은 최대 2시간 유효하다.
+  - `{mode: public, url: https://img.example.com}`: 버킷에 연결한 공개 도메인. 이 도메인으로는 버킷 전체가 공개된다.
+- 이 주소도 기본은 서명이 필요하다. 누구나 읽게 할 버킷은 따로 적는다: `redirect: {public_buckets: [images]}`
+
+## 백엔드 비우기
+백엔드를 빼기 전에 객체를 모두 다른 백엔드로 옮긴다. 콘솔 대시보드의 **비우기** 버튼이나 명령으로 시작한다.
+```sh
+./krems3 drain -config krems3.yaml -backend oci-b           # 시작, 다시 실행하면 진행 상황
+./krems3 drain -config krems3.yaml -backend oci-b -cancel   # 중지
+```
+옮기는 일은 돌고 있는 `krems3 serve`가 한다. 새 객체는 바로 다른 백엔드로 가고, 자리나 요청 한도가 모자라면 이유를 보여 주고 기다린다. 다 비우면 콘솔에서 삭제하거나 `krems3.yaml`에서 뺀다.
 
 ### multipart 주의
 - S3의 CreateMultipartUpload에는 전체 크기가 없어서, 그냥 올리면 백엔드에 `multipart.reserve`(기본 1GiB) 이상 남아 있어야 새 업로드를 받는다. aws cli는 8MB가 넘으면 multipart로 올리므로, 남은 용량이 1GiB 아래면 20MB짜리도 거절된다.

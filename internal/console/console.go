@@ -25,6 +25,7 @@ import (
 	"github.com/youngjun-99/krems3/internal/fleet"
 	"github.com/youngjun-99/krems3/internal/gateway"
 	"github.com/youngjun-99/krems3/internal/store"
+	"github.com/youngjun-99/krems3/internal/tier"
 )
 
 const (
@@ -48,7 +49,9 @@ type Options struct {
 	Version   string
 	StartedAt time.Time
 	Logger    *slog.Logger
-	WakeJobs  func() // called after a dead job is put back in the queue
+	WakeJobs  func()             // called after a dead job is put back in the queue
+	WakeDrain func()             // called after a backend is marked to be emptied
+	Tiering   func() tier.Status // the latest tiering pass
 
 	// For tests.
 	BcryptCost int              // bcrypt.DefaultCost when zero
@@ -58,18 +61,20 @@ type Options struct {
 
 // Console serves the admin console.
 type Console struct {
-	cfg      *config.Config
-	st       *store.Store
-	budget   *budget.Budget
-	gw       *gateway.Server
-	fleet    *fleet.Fleet
-	s3       http.Handler // gateway.Internal
-	version  string
-	started  time.Time
-	log      *slog.Logger
-	wakeJobs func()
-	now      func() time.Time
-	cost     int
+	cfg       *config.Config
+	st        *store.Store
+	budget    *budget.Budget
+	gw        *gateway.Server
+	fleet     *fleet.Fleet
+	s3        http.Handler // gateway.Internal
+	version   string
+	started   time.Time
+	log       *slog.Logger
+	wakeJobs  func()
+	wakeDrain func()
+	tiering   func() tier.Status
+	now       func() time.Time
+	cost      int
 
 	sessions *sessions
 	throttle *throttle
@@ -87,6 +92,7 @@ func New(ctx context.Context, o Options) (*Console, error) {
 	c := &Console{
 		cfg: o.Config, st: o.Store, budget: o.Budget, gw: o.Gateway, fleet: o.Gateway.Fleet(), s3: o.Gateway.Internal(),
 		version: o.Version, started: o.StartedAt, log: o.Logger, wakeJobs: o.WakeJobs,
+		wakeDrain: o.WakeDrain, tiering: o.Tiering,
 		now: o.Now, cost: o.BcryptCost, ui: o.UI,
 	}
 	if c.version == "" {
@@ -100,6 +106,12 @@ func New(ctx context.Context, o Options) (*Console, error) {
 	}
 	if c.wakeJobs == nil {
 		c.wakeJobs = func() {}
+	}
+	if c.wakeDrain == nil {
+		c.wakeDrain = func() {}
+	}
+	if c.tiering == nil {
+		c.tiering = func() tier.Status { return tier.Status{} }
 	}
 	if c.now == nil {
 		c.now = time.Now
@@ -199,6 +211,8 @@ func (c *Console) routes() {
 		{"POST /api/backends", admins, c.createBackend},
 		{"PATCH /api/backends/{name}", admins, c.updateBackend},
 		{"DELETE /api/backends/{name}", admins, c.deleteBackend},
+		{"POST /api/backends/{name}/drain", admins, c.startDrain},
+		{"DELETE /api/backends/{name}/drain", admins, c.cancelDrain},
 
 		{"GET /api/config", admins, c.showConfig},
 	} {

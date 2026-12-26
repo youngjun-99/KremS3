@@ -256,9 +256,9 @@ func stripAWSChunked(v string) string {
 	return strings.Join(keep, ",")
 }
 
-// backendHeaders is the metadata written alongside the bytes on a backend,
+// BackendHeaders is the metadata written alongside the bytes on a backend,
 // so a bucket read without krems3's database still makes sense.
-func backendHeaders(contentType string, meta map[string]string) http.Header {
+func BackendHeaders(contentType string, meta map[string]string) http.Header {
 	h := http.Header{}
 	h.Set("Content-Type", contentType)
 	for k, v := range meta {

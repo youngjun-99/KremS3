@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorText, type Backend, type BackendSettings, type BucketInfo, type Overview as OverviewData, type Role } from "../api";
-import { formatBytes, formatCompact, formatCount, formatDuration, formatPercent, meterLevel, ratio } from "../format";
+import { api, errorText, type Backend, type BackendSettings, type BucketInfo, type Drain, type Overview as OverviewData, type Role } from "../api";
+import { formatBytes, formatCompact, formatCount, formatDuration, formatPercent, formatRelative, meterLevel, ratio } from "../format";
 import { useLang } from "../i18n";
 import { Link } from "../nav";
 import { can } from "../permissions";
 import { buildPath } from "../route";
-import { Bytes, ErrorLine, Loading, Meter, PageHeader, RefreshButton, TierBadge, useNow, When } from "../ui";
+import { Bytes, ConfirmDialog, ErrorLine, Loading, Meter, PageHeader, RefreshButton, TierBadge, useNow, When } from "../ui";
 import { BackendModal } from "./BackendModal";
 
 const REFRESH_MS = 30_000;
@@ -23,6 +23,7 @@ export function Overview({ role }: { role: Role }) {
       .then((list) => setEditing(list.find((b) => b.name === name)))
       .catch(setEditError);
   };
+  const [draining, setDraining] = useState<string | null>(null); // asking whether to empty this backend
   const [data, setData] = useState<OverviewData | null>(null);
   const [buckets, setBuckets] = useState<BucketInfo[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -45,6 +46,12 @@ export function Overview({ role }: { role: Role }) {
       if (alive.current) setBusy(false);
     }
   }, []);
+
+  const setDrain = (name: string, on: boolean) => {
+    setDraining(null);
+    setEditError(null);
+    (on ? api.startDrain(name) : api.cancelDrain(name)).then(() => load()).catch(setEditError);
+  };
 
   useEffect(() => {
     alive.current = true;
@@ -126,15 +133,33 @@ export function Overview({ role }: { role: Role }) {
                 </div>
                 <ul>
                   {shelfOrder(data.backends ?? []).map((b) => (
-                    <ShelfRow key={b.name} b={b} onEdit={canManage ? () => openEditor(b.name) : undefined} />
+                    <ShelfRow
+                      key={b.name}
+                      b={b}
+                      onEdit={canManage ? () => openEditor(b.name) : undefined}
+                      onDrain={canManage ? (on) => (on ? setDraining(b.name) : setDrain(b.name, false)) : undefined}
+                      canDrain={(data.backends ?? []).some((o) => o.name !== b.name && !o.drain)}
+                    />
                   ))}
                 </ul>
               </div>
             )}
+            {data.tiering.enabled && <TieringLine tiering={data.tiering} />}
           </section>
 
           {buckets && buckets.length > 0 && <BucketsTable buckets={buckets} />}
         </div>
+      )}
+
+      {draining !== null && (
+        <ConfirmDialog
+          title={t("drainTitle")}
+          target={draining}
+          message={t("drainWarn")}
+          confirmLabel={t("drainStart")}
+          onCancel={() => setDraining(null)}
+          onConfirm={() => setDrain(draining, true)}
+        />
       )}
 
       {editing !== undefined && (
@@ -151,6 +176,42 @@ export function Overview({ role }: { role: Role }) {
 /** Hot shelf on top, as in the mark; config order within a tier. */
 function shelfOrder(backends: Backend[]): Backend[] {
   return [...backends.filter((b) => b.tier === "hot"), ...backends.filter((b) => b.tier !== "hot")];
+}
+
+function TieringLine({ tiering }: { tiering: OverviewData["tiering"] }) {
+  const { t, lang } = useLang();
+  const now = Math.max(useNow(), Date.now());
+  if (tiering.error) return <p className="mt-3 text-xs text-danger">{t("tieringFailed", { error: tiering.error })}</p>;
+  return (
+    <p className="mt-3 text-xs text-muted">
+      {tiering.ran_at === 0
+        ? t("tieringNever")
+        : t("tieringLast", {
+            when: formatRelative(tiering.ran_at, now, lang),
+            demoted: formatCount(tiering.demoted, lang),
+            promoted: formatCount(tiering.promoted, lang),
+          })}
+    </p>
+  );
+}
+
+function DrainStatus({ drain }: { drain: Drain }) {
+  const { t, lang } = useLang();
+  const state =
+    drain.state === "drained"
+      ? t("drainDone")
+      : drain.objects > 0
+        ? t("drainActive", { n: formatCount(drain.objects, lang) })
+        : t("drainWaiting", { uploads: formatCount(drain.uploads, lang), jobs: formatCount(drain.jobs, lang) });
+  const why =
+    drain.last_error === "no_space" ? t("drainNoSpace") : drain.last_error === "no_requests" ? t("drainNoRequests") : drain.last_error;
+  return (
+    <div className="mt-2 text-xs" role="status">
+      <p className="font-medium text-ink">{state}</p>
+      <p className="text-muted">{t("drainMoved", { n: formatCount(drain.moved_objects, lang), size: formatBytes(drain.moved_bytes) })}</p>
+      {why && <p className="mt-1 break-words text-warn">{why}</p>}
+    </div>
+  );
 }
 
 function SummaryRow({ data, buckets }: { data: OverviewData; buckets: BucketInfo[] | null }) {
@@ -256,12 +317,23 @@ function SummaryRow({ data, buckets }: { data: OverviewData; buckets: BucketInfo
 }
 
 /** One backend on the ledger: what it stores and spends against its free-tier ceiling. */
-function ShelfRow({ b, onEdit }: { b: Backend; onEdit?: () => void }) {
+function ShelfRow({
+  b,
+  onEdit,
+  onDrain,
+  canDrain,
+}: {
+  b: Backend;
+  onEdit?: () => void;
+  onDrain?: (on: boolean) => void;
+  canDrain: boolean; // another backend can take its objects
+}) {
   const { t, lang } = useLang();
   const used = ratio(b.used_bytes, b.quota_bytes);
   const live = ratio(b.object_bytes, b.quota_bytes);
   const other = Math.max(0, b.used_bytes - b.object_bytes);
   const level = meterLevel(used);
+  const drainLabel = t(!b.drain ? "drainStart" : b.drain.state === "drained" ? "drainReuse" : "drainCancel");
   const levelText = level === "danger" ? "text-danger" : level === "warn" ? "text-warn" : "text-ink-2";
 
   return (
@@ -278,15 +350,25 @@ function ShelfRow({ b, onEdit }: { b: Backend; onEdit?: () => void }) {
         <p className="truncate font-mono text-xs text-muted" title={b.endpoint} translate="no">
           {hostOf(b.endpoint)}
         </p>
-        {b.source === "file" ? (
-          <p className="mt-2 text-xs text-muted">{t("backendFromFile")}</p>
-        ) : (
-          onEdit && (
-            <button type="button" className="btn btn-sm mt-2" onClick={onEdit} aria-label={`${b.name} ${t("edit")}`}>
+        {b.source === "file" && <p className="mt-2 text-xs text-muted">{t("backendFromFile")}</p>}
+        {b.drain && <DrainStatus drain={b.drain} />}
+        <div className="mt-2 flex flex-wrap gap-2 empty:hidden">
+          {b.source !== "file" && onEdit && (
+            <button type="button" className="btn btn-sm" onClick={onEdit} aria-label={`${b.name} ${t("edit")}`}>
               {t("edit")}
             </button>
-          )
-        )}
+          )}
+          {onDrain && (b.drain || canDrain) && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onDrain(!b.drain)}
+              aria-label={`${b.name} ${drainLabel}`}
+            >
+              {drainLabel}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* storage against the quota */}

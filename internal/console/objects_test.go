@@ -521,7 +521,17 @@ type overview struct {
 		Pools        []pool `json:"pools"`
 		IngressBytes int64  `json:"ingress_bytes"`
 		EgressBytes  int64  `json:"egress_bytes"`
+		Drain        *struct {
+			State        string `json:"state"`
+			MovedObjects int64  `json:"moved_objects"`
+			Objects      int64  `json:"objects"`
+			Jobs         int64  `json:"jobs"`
+		} `json:"drain"`
 	} `json:"backends"`
+	Tiering struct {
+		Enabled bool  `json:"enabled"`
+		RanAt   int64 `json:"ran_at"`
+	} `json:"tiering"`
 	Jobs struct {
 		Queued int64 `json:"queued"`
 		Dead   int64 `json:"dead"`
@@ -544,11 +554,11 @@ func TestOverview(t *testing.T) {
 		// Exactly the contract's keys, no more, no fewer.
 		var raw map[string]any
 		r.decode(t, &raw)
-		if got := sortedKeys(raw); got != "backends,buckets,database,jobs,started_at,uploads,version" {
+		if got := sortedKeys(raw); got != "backends,buckets,database,jobs,started_at,tiering,uploads,version" {
 			t.Fatalf("overview keys %s", got)
 		}
 		b0 := raw["backends"].([]any)[0].(map[string]any)
-		if got := sortedKeys(b0); got != "bucket,egress_bytes,endpoint,ingress_bytes,name,object_bytes,object_count,period,pools,provider,quota_bytes,source,tier,used_bytes" {
+		if got := sortedKeys(b0); got != "bucket,drain,egress_bytes,endpoint,ingress_bytes,name,object_bytes,object_count,period,pools,provider,quota_bytes,source,tier,used_bytes" {
 			t.Fatalf("backend keys %s", got)
 		}
 

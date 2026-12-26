@@ -39,6 +39,9 @@ func (s *Server) claimSpace(ctx context.Context, bucket, key string, size int64,
 	}
 	exhausted := false
 	for _, b := range candidates {
+		if b.Draining {
+			continue
+		}
 		id := uuid.Must(uuid.NewV7())
 		path := pathfmt.Build(bucket, key, id)
 		err := s.st.Reserve(ctx, id.String(), b.Config.Name, int64(b.Config.QuotaBytes), size, path, "put")
@@ -83,7 +86,7 @@ func (s *Server) release(ctx context.Context, c *claim, err error, sentAll bool)
 }
 
 func (s *Server) commit(ctx context.Context, c *claim, obj *store.Object) error {
-	replaced, err := s.st.Commit(context.WithoutCancel(ctx), c.id, obj, "")
+	replaced, err := s.st.Commit(context.WithoutCancel(ctx), c.id, obj)
 	if err != nil {
 		return err
 	}
@@ -118,7 +121,7 @@ func (s *Server) putObject(ctx context.Context, w http.ResponseWriter, r *http.R
 	if up.size == 0 {
 		body = nil
 	}
-	if err := c.b.Client.Put(ctx, c.path, body, up.size, backendHeaders(ctype, meta)); err != nil {
+	if err := c.b.Client.Put(ctx, c.path, body, up.size, BackendHeaders(ctype, meta)); err != nil {
 		s.release(ctx, c, err, up.body.released == up.size && up.size > 0)
 		if up.body.err != nil {
 			return up.body.err // the client's fault: bad digest, short body...
@@ -257,6 +260,7 @@ func (s *Server) getObject(ctx context.Context, w http.ResponseWriter, r *http.R
 		return err
 	}
 	defer resp.Body.Close()
+	s.noteRead(bucket, key)
 	objectHeaders(w, o, q)
 	if cr := resp.Header.Get("Content-Range"); cr != "" {
 		w.Header().Set("Content-Range", cr)
@@ -359,7 +363,7 @@ func (s *Server) copyObject(ctx context.Context, w http.ResponseWriter, r *http.
 	// Prefer a server-side copy on the backend that already holds the bytes.
 	c, err := s.claimSpace(ctx, bucket, key, src.Size, "CopyObject", srcBackend)
 	if err == nil {
-		if err := srcBackend.Client.Copy(ctx, src.Path, c.path, backendHeaders(ctype, meta)); err != nil {
+		if err := srcBackend.Client.Copy(ctx, src.Path, c.path, BackendHeaders(ctype, meta)); err != nil {
 			s.release(ctx, c, err, true)
 			return err
 		}
@@ -410,7 +414,7 @@ func (s *Server) streamCopy(ctx context.Context, src *store.Object, bucket, key,
 		s.budget.AddBytes(src.Backend, budget.MetricEgress, src.Size)
 		body = io.LimitReader(resp.Body, src.Size)
 	}
-	if err := c.b.Client.Put(ctx, c.path, body, src.Size, backendHeaders(ctype, meta)); err != nil {
+	if err := c.b.Client.Put(ctx, c.path, body, src.Size, BackendHeaders(ctype, meta)); err != nil {
 		s.release(ctx, c, err, true)
 		return nil, err
 	}

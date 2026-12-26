@@ -297,7 +297,7 @@ func (h *harness) wipe() {
 		h.t.Fatal(err)
 	}
 	defer raw.Close()
-	for _, tbl := range []string{"multipart_parts", "multipart_uploads", "intents", "jobs", "jobs_dead"} {
+	for _, tbl := range []string{"multipart_parts", "multipart_uploads", "intents", "jobs", "jobs_dead", "object_heat", "drains"} {
 		if _, err := raw.ExecContext(ctx, "DELETE FROM "+tbl); err != nil {
 			h.t.Fatal(err)
 		}

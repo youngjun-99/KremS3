@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // The job queue lives in the same database as the objects, so the change
@@ -24,9 +25,14 @@ type Job struct {
 }
 
 func enqueueDelete(ctx context.Context, tx *sql.Tx, s *Store, backend, path string, bytes int64) error {
+	return enqueueDeleteIn(ctx, tx, s, backend, path, bytes, 0)
+}
+
+// enqueueDeleteIn queues path for deletion once wait has passed.
+func enqueueDeleteIn(ctx context.Context, tx *sql.Tx, s *Store, backend, path string, bytes int64, wait time.Duration) error {
 	now := s.nowMs()
 	_, err := tx.ExecContext(ctx, `INSERT INTO jobs (kind, backend, path, bytes, attempts, next_at, last_error, created_at) VALUES (?, ?, ?, ?, 0, ?, '', ?)`,
-		JobDelete, backend, path, bytes, now, now)
+		JobDelete, backend, path, bytes, now+wait.Milliseconds(), now)
 	return err
 }
 

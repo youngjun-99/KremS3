@@ -32,6 +32,9 @@ commands:
                   -backend NAME  only this backend
                   -apply         queue orphans for deletion, import lost objects, recompute usage
                   -v             list every finding
+  drain         empty a backend before removing it (a running serve does the moving)
+                  -backend NAME  the backend
+                  -cancel        let it take new objects again
   check-config  load and validate the config, then exit
   version       print the version
 `)
@@ -45,9 +48,10 @@ func main() {
 	cmd := os.Args[1]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	cfgPath := fs.String("config", "krems3.yaml", "config file")
-	only := fs.String("backend", "", "sync: only this backend")
+	only := fs.String("backend", "", "sync: only this backend; drain: the backend to empty")
 	apply := fs.Bool("apply", false, "sync: repair what it finds")
 	verbose := fs.Bool("v", false, "sync: list every finding")
+	cancel := fs.Bool("cancel", false, "drain: stop emptying the backend")
 	fs.Parse(os.Args[2:])
 
 	switch cmd {
@@ -61,6 +65,11 @@ func main() {
 		fmt.Println("ok")
 	case "sync":
 		if err := runSync(*cfgPath, *only, *apply, *verbose); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "drain":
+		if err := runDrain(*cfgPath, *only, *cancel); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -108,6 +117,7 @@ func serve(cfgPath string) error {
 		c, err := console.New(ctx, console.Options{
 			Config: cfg, Store: a.Store, Budget: a.Budget, Gateway: a.Gateway,
 			Version: version, StartedAt: started, Logger: log, WakeJobs: a.Jobs.Wake,
+			WakeDrain: a.Drainer.Wake, Tiering: a.Tiering.Status,
 		})
 		if err != nil {
 			return err
@@ -151,6 +161,50 @@ func serve(cfgPath string) error {
 	bgCancel()
 	wait()
 	return failed
+}
+
+// runDrain marks a backend to be emptied (or no longer) and prints how far
+// it is. The running server notices within a minute and moves the objects.
+func runDrain(cfgPath, name string, cancel bool) error {
+	if name == "" {
+		return errors.New("drain: -backend is required")
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	a, err := app.New(ctx, cfg, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})), nil)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	change := a.Fleet.StartDrain
+	if cancel {
+		change = a.Fleet.CancelDrain
+	}
+	if err := change(ctx, name); err != nil {
+		return fmt.Errorf("drain %s: %w", name, err)
+	}
+	if cancel {
+		fmt.Printf("%s takes new objects again; what has moved stays where it is\n", name)
+		return nil
+	}
+	drains, err := a.Store.Drains(ctx)
+	if err != nil {
+		return err
+	}
+	use, err := a.Store.BackendUsage(ctx, name)
+	if err != nil {
+		return err
+	}
+	d := drains[name]
+	fmt.Printf("%s: %s, moved %d objects (%d bytes); left: %d objects, %d uploads, %d reservations, %d jobs\n",
+		name, d.State, d.MovedObjects, d.MovedBytes, use.Objects, use.Uploads, use.Intents, use.Jobs)
+	if d.LastError != "" {
+		fmt.Println("last pass:", d.LastError)
+	}
+	return nil
 }
 
 func runSync(cfgPath, only string, apply, verbose bool) error {

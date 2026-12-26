@@ -32,6 +32,28 @@ type backendView struct {
 	Pools        []poolView `json:"pools"`
 	IngressBytes int64      `json:"ingress_bytes"`
 	EgressBytes  int64      `json:"egress_bytes"`
+	Drain        *drainView `json:"drain"` // null unless the backend is being emptied
+}
+
+// drainView is how far emptying a backend has come. Objects are what is left
+// to move; uploads and jobs have to finish too.
+type drainView struct {
+	State        string `json:"state"` // draining or drained
+	MovedObjects int64  `json:"moved_objects"`
+	MovedBytes   int64  `json:"moved_bytes"`
+	Objects      int64  `json:"objects"`
+	Uploads      int64  `json:"uploads"`
+	Jobs         int64  `json:"jobs"`
+	LastError    string `json:"last_error"` // no_space, no_requests, or a move's error
+	StartedAt    int64  `json:"started_at"`
+}
+
+type tieringView struct {
+	Enabled  bool   `json:"enabled"`
+	RanAt    int64  `json:"ran_at"` // 0 before the first pass
+	Demoted  int    `json:"demoted"`
+	Promoted int    `json:"promoted"`
+	Error    string `json:"error"`
 }
 
 func (c *Console) overview(w http.ResponseWriter, r *http.Request, _ *principal) error {
@@ -49,6 +71,10 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request, _ *principal)
 		return err
 	}
 	uploads, uploadBytes, err := c.st.UploadTotals(ctx)
+	if err != nil {
+		return err
+	}
+	drains, err := c.st.Drains(ctx)
 	if err != nil {
 		return err
 	}
@@ -75,9 +101,18 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request, _ *principal)
 		for _, p := range b.RequestPools {
 			v.Pools = append(v.Pools, poolView{Name: p.Name, Used: u[p.Name].Used, Limit: p.Limit})
 		}
+		if d, ok := drains[b.Name]; ok {
+			use, err := c.st.BackendUsage(ctx, b.Name)
+			if err != nil {
+				return err
+			}
+			v.Drain = &drainView{State: d.State, MovedObjects: d.MovedObjects, MovedBytes: d.MovedBytes,
+				Objects: use.Objects, Uploads: use.Uploads + use.Intents, Jobs: use.Jobs, LastError: d.LastError, StartedAt: d.StartedAt}
+		}
 		backends = append(backends, v)
 	}
 
+	tiering := c.tiering()
 	type jobCounts struct {
 		Queued int64 `json:"queued"`
 		Dead   int64 `json:"dead"`
@@ -94,10 +129,12 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request, _ *principal)
 		Backends  []backendView `json:"backends"`
 		Jobs      jobCounts     `json:"jobs"`
 		Uploads   uploadCounts  `json:"uploads"`
+		Tiering   tieringView   `json:"tiering"`
 	}{
 		Version: c.version, StartedAt: c.started.UnixMilli(), Database: c.st.Dialect().String(),
 		Buckets: append([]string{}, c.cfg.Buckets...), Backends: backends,
 		Jobs: jobCounts{queued, dead}, Uploads: uploadCounts{uploads, uploadBytes},
+		Tiering: tieringView{Enabled: c.cfg.Tiering.Enabled && tiered, RanAt: tiering.RanAt, Demoted: tiering.Demoted, Promoted: tiering.Promoted, Error: tiering.Error},
 	})
 	return nil
 }

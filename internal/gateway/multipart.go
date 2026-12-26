@@ -132,7 +132,7 @@ func (s *Server) createMultipart(ctx context.Context, w http.ResponseWriter, r *
 			unreserve()
 			continue
 		}
-		backendID, err := b.Client.CreateMultipart(ctx, path, backendHeaders(ctype, meta))
+		backendID, err := b.Client.CreateMultipart(ctx, path, BackendHeaders(ctype, meta))
 		if err != nil {
 			unreserve()
 			return err
