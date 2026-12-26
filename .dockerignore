@@ -1,0 +1,11 @@
+.git
+.github
+/krems3
+/bin/
+*.db
+*.db-*
+.env
+krems3.yaml
+config.local.yaml
+**/node_modules
+internal/console/web/dist

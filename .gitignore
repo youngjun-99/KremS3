@@ -1,0 +1,12 @@
+/krems3
+/bin/
+*.db
+*.db-*
+.env
+krems3.key
+darak.key
+config.local.yaml
+node_modules/
+# 콘솔 UI 빌드 결과물 (go:embed가 dist/를 요구하므로 .gitkeep만 커밋)
+internal/console/web/dist/*
+!internal/console/web/dist/.gitkeep

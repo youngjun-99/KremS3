@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="KremS3 console: storage and request budgets per backend, objects, uploads and the job queue of an R2 + OCI tiered S3 gateway." />
+    <meta name="theme-color" content="#f5f6f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111315" media="(prefers-color-scheme: dark)" />
+    <title>KremS3</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script>
+      // apply the stored/system theme and language before first paint to avoid flashing
+      (function () {
+        try {
+          var t = localStorage.getItem("krems3_theme") || localStorage.getItem("darak_theme");
+          var dark = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+          if (dark) document.documentElement.classList.add("dark");
+          document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+          if ((localStorage.getItem("krems3_lang") || localStorage.getItem("darak_lang")) === "en") document.documentElement.lang = "en";
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

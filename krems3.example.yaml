@@ -1,0 +1,90 @@
+# krems3 설정 예시. ${VAR}는 환경 변수로 채워진다 ($ 하나는 그대로 둔다).
+listen: 10.0.0.10:9000        # VPN 안에서만 연다
+region: us-east-1              # 클라이언트에 알려 줄 리전 (서명 검증은 클라이언트가 쓴 리전으로 한다)
+
+database:
+  dsn: ""                      # 비우면 SQLite ./krems3.db
+  # dsn: "sqlite:/var/lib/krems3/krems3.db"
+  # dsn: "mysql://krems3:${KREMS3_DB_PASSWORD}@tcp(10.0.0.20:3306)/krems3"
+
+auth:
+  keys:
+    - access_key: app
+      secret_key: ${KREMS3_APP_SECRET}
+
+buckets: [images]              # 클라이언트에 보이는 가상 버킷
+
+# 백엔드는 관리 콘솔에서 등록하는 것이 기본이다 (대시보드 → 백엔드 추가).
+# 아래처럼 파일에 적은 백엔드는 파일이 기준이 되고 콘솔에서는 읽기 전용으로 보인다.
+# secrets:
+#   key_file: krems3.key        # 콘솔 백엔드의 시크릿을 암호화하는 키 (KREMS3_SECRET_KEY가 우선)
+backends:
+  # 핫: 새 데이터는 항상 여기부터
+  - name: r2
+    tier: hot
+    endpoint: https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com
+    region: auto
+    bucket: krems3-hot
+    access_key_id: ${R2_ACCESS_KEY_ID}
+    secret_access_key: ${R2_SECRET_ACCESS_KEY}
+    quota_bytes: 9.5GiB        # 무료 10GB보다 조금 아래
+    unmetered: [DeleteObject, AbortMultipartUpload]
+    request_pools:             # 무료 한도보다 조금 아래
+      - name: class_a
+        ops: [PutObject, CopyObject, ListObjectsV2, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, ListParts]
+        limit: 900000
+      - name: class_b
+        ops: [GetObject, HeadObject]
+        limit: 9000000
+    period: {reset_day: 1, timezone: UTC}
+
+  # 콜드: 남은 용량이 많은 쪽부터
+  - name: oci-a
+    tier: cold
+    endpoint: https://<namespace-a>.compat.objectstorage.ap-chuncheon-1.oci.customer-oci.com
+    region: ap-chuncheon-1
+    bucket: krems3-cold
+    access_key_id: ${OCI_A_ACCESS_KEY_ID}
+    secret_access_key: ${OCI_A_SECRET_ACCESS_KEY}
+    quota_bytes: 9.5GiB
+    request_pools:             # OCI는 요청 종류 구분 없이 월 5만 건
+      - {name: all, ops: ["*"], limit: 45000}
+
+  - name: oci-b
+    tier: cold
+    endpoint: https://<namespace-b>.compat.objectstorage.ap-chuncheon-1.oci.customer-oci.com
+    region: ap-chuncheon-1
+    bucket: krems3-cold
+    access_key_id: ${OCI_B_ACCESS_KEY_ID}
+    secret_access_key: ${OCI_B_SECRET_ACCESS_KEY}
+    quota_bytes: 9.5GiB
+    request_pools:
+      - {name: all, ops: ["*"], limit: 45000}
+
+multipart:
+  reserve: 1GiB                # 새 multipart 업로드를 받으려면 백엔드에 남아 있어야 하는 용량
+                               # (--metadata krems3-size=<바이트>로 크기를 알려 주면 그 크기만 있으면 됨)
+  ttl: 7d                      # 이보다 오래 안 끝난 업로드는 취소
+
+jobs:
+  interval: 5s                 # 삭제 작업 큐 주기
+  max_attempts: 10             # 이만큼 실패하면 jobs_dead로
+  intent_ttl: 24h              # 이보다 오래 안 끝난 업로드는 회수
+
+console:                       # 관리 콘솔 (웹 UI + /api). S3와 다른 포트에서 연다
+  listen: 10.0.0.10:9001      # 기본 :9001, off면 끈다. VPN 안에서만 연다
+  session_idle: 12h            # 이만큼 안 쓰면 로그아웃
+  session_max: 7d              # 로그인하고 이만큼 지나면 무조건 로그아웃
+  # sso:                       # 통합 로그인 (OpenID Connect). issuer가 없으면 꺼진다
+  #   name: authentik          # 로그인 버튼에 보이는 이름
+  #   issuer: https://auth.example.com/application/o/krems3/
+  #   client_id: ...
+  #   client_secret: ...
+  #   console_url: https://storage.example.com   # 콘솔을 여는 주소
+  #   admin_groups: [admins]   # 이 그룹은 admin
+  #   viewer_groups: [staff]   # 이 그룹은 viewer
+  # 첫 계정: 계정이 하나도 없으면 admin/admin을 만든다. 첫 로그인 때 비밀번호를 바꿔야 하고,
+  # 아이디는 계정 메뉴에서 바꾼다.
+
+log:
+  level: info
