@@ -1,7 +1,7 @@
-import { Crate } from "./icons";
+import { Mark } from "./icons";
 
 // Each shelf holds crates by [width, height], standing on the beam from left
-// to right. null is the crate from the mark: it sits on the top, hot shelf.
+// to right. null is the mark: it sits on the top, hot shelf.
 const SHELVES: ([number, number] | null)[][] = [
   [[92, 60], [64, 84], null, [120, 52], [76, 76], [140, 64], [58, 88], [104, 56]],
   [[140, 72], [84, 52], [84, 88], [60, 60], [156, 80], [96, 48], [116, 84]],
@@ -35,7 +35,7 @@ export function Rack() {
                 <rect key={left} className="rack-crate" x={left} y={beam - h - 1} width={w} height={h} rx="3" />
               ) : (
                 <g key={left} transform={`translate(${left} ${beam - h}) scale(${MARK / 64})`}>
-                  <Crate />
+                  <Mark />
                 </g>
               );
             })}

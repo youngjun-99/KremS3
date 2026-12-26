@@ -1,5 +1,5 @@
 /* Hallmark · shape: app screen · genre: modern-minimal · theme: Kremer (the homepage's own tokens: graphite, paper, one safety yellow; shared with Kremhub) · redesign: full
- * nav: a rail on the left, a sideways tab row on small screens · signature: the rack (each backend's quota is forty crates on a shelf, filled as it fills; the sign-in page shows the rack the mark's crate comes from) · states: loading, empty, error, full
+ * nav: a rail on the left, a sideways tab row on small screens · signature: the rack (each backend's quota is forty crates on a shelf, filled as it fills; the sign-in page shows a rack with the mark on it) · states: loading, empty, error, full
  * axes: light/grotesk-sans/cool · posture: restrained (yellow means where you are, and the hot shelf) · modes: light+dark */
 
 @import "wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.css";
@@ -387,15 +387,18 @@
     }
   }
 
-  /* the mark: a yellow crate with Kremer's K, on a shelf */
-  .mark-crate {
+  /* the mark: a filled bucket on a yellow tile, with Kremer's K */
+  .mark-tile {
     fill: var(--color-tape);
+  }
+  .mark-line {
+    fill: none;
+    stroke: var(--color-tape-ink);
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .mark-k {
     fill: var(--color-tape-ink);
-  }
-  .mark-shelf {
-    fill: currentColor;
   }
 
   /* ── sign-in ───────────────────────────────────────────────────────── */
