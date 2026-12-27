@@ -22,6 +22,8 @@ const (
 var (
 	ErrConflict  = errors.New("store: already exists")
 	ErrLastAdmin = errors.New("store: the last admin cannot be removed or demoted")
+	// ErrStalePassword means the password changed after the caller checked it.
+	ErrStalePassword = errors.New("store: the password has changed in the meantime")
 )
 
 // ConsoleUser is a console login account.
@@ -138,6 +140,11 @@ type ConsoleUserChange struct {
 	Role               *string
 	PasswordHash       *string
 	MustChangePassword *bool
+
+	IfPasswordHash *string // anything else stored by now: ErrStalePassword
+	// ResetIdentity unlinks single sign-on from an account that already had
+	// a password: whoever knew the old one may have linked their own.
+	ResetIdentity bool
 }
 
 // lockAdmins locks every admin row (and, on MySQL, whatever else the scan
@@ -175,6 +182,15 @@ func (s *Store) UpdateConsoleUser(ctx context.Context, id int64, c ConsoleUserCh
 		}
 		if c.Role != nil && *c.Role != RoleAdmin && admins[id] && len(admins) == 1 {
 			return ErrLastAdmin
+		}
+		if c.IfPasswordHash != nil && u.PasswordHash != *c.IfPasswordHash {
+			return ErrStalePassword
+		}
+		if c.ResetIdentity && u.PasswordHash != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM console_identities WHERE user_id = ?`, id); err != nil {
+				return err
+			}
+			u.SSO = false
 		}
 		if c.Username != nil {
 			u.Username = *c.Username
@@ -246,13 +262,14 @@ type ConsoleSession struct {
 	LastSeenAt int64 // unix ms
 	UserAgent  string
 	IP         string
+	SSO        string // the single sign-on policy that let it in; "" for a password
 }
 
-const consoleSessionCols = `id, user_id, created_at, last_seen_at, user_agent, ip`
+const consoleSessionCols = `id, user_id, created_at, last_seen_at, user_agent, ip, sso`
 
 func scanConsoleSession(r scanner) (*ConsoleSession, error) {
 	var cs ConsoleSession
-	if err := r.Scan(&cs.ID, &cs.UserID, &cs.CreatedAt, &cs.LastSeenAt, &cs.UserAgent, &cs.IP); err != nil {
+	if err := r.Scan(&cs.ID, &cs.UserID, &cs.CreatedAt, &cs.LastSeenAt, &cs.UserAgent, &cs.IP, &cs.SSO); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -276,8 +293,8 @@ func truncate(s string, n int) string {
 // CreateConsoleSession records a new session.
 func (s *Store) CreateConsoleSession(ctx context.Context, cs *ConsoleSession) error {
 	cs.UserAgent, cs.IP = truncate(cs.UserAgent, 512), truncate(cs.IP, 64)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO console_sessions (`+consoleSessionCols+`) VALUES (?, ?, ?, ?, ?, ?)`,
-		cs.ID, cs.UserID, cs.CreatedAt, cs.LastSeenAt, cs.UserAgent, cs.IP)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO console_sessions (`+consoleSessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		cs.ID, cs.UserID, cs.CreatedAt, cs.LastSeenAt, cs.UserAgent, cs.IP, cs.SSO)
 	return err
 }
 

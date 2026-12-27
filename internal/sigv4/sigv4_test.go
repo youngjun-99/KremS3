@@ -64,6 +64,51 @@ func TestPresignVector(t *testing.T) {
 	}
 }
 
+// A header that changes what the request does must be covered by its signature.
+func TestUnsignedAmzHeadersAreRefused(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	s := &Signer{Credentials: Credentials{exampleAK, exampleSK}, Region: "us-east-1", Now: func() time.Time { return now }}
+	u, _ := url.Parse("http://krems3.local/images/a.txt")
+	verify := func(r *http.Request) string {
+		_, err := exampleVerifier(now).Verify(r, ParseQuery(r.URL.RawQuery))
+		if err == nil {
+			return ""
+		}
+		return err.(*Error).Code
+	}
+	presigned := func() *http.Request { return httptest.NewRequest("PUT", s.Presign("PUT", u, now, time.Minute), nil) }
+	header := func() *http.Request {
+		req, _ := http.NewRequest("PUT", u.String(), nil)
+		req.Header.Set("X-Amz-Meta-Note", "signed")
+		s.Sign(req, EmptySHA256)
+		r := httptest.NewRequest("PUT", u.String(), nil)
+		r.Header = req.Header.Clone()
+		return r
+	}
+	for name, make := range map[string]func() *http.Request{"presigned": presigned, "header": header} {
+		if code := verify(make()); code != "" {
+			t.Fatalf("%s: %s", name, code)
+		}
+		for _, h := range []string{"X-Amz-Copy-Source", "X-Amz-Metadata-Directive", "X-Amz-Meta-Krems3-Size", "x-amz-meta-raw"} {
+			r := make()
+			r.Header[h] = []string{"/docs/secret.txt"}
+			if code := verify(r); code != "AccessDenied" {
+				t.Errorf("%s with an unsigned %s: %q", name, h, code)
+			}
+		}
+		r := make()
+		r.Header.Set("User-Agent", "curl") // not ours to judge
+		if code := verify(r); code != "" {
+			t.Errorf("%s with a user agent: %s", name, code)
+		}
+	}
+	r := presigned()
+	r.Header.Set("X-Amz-Content-Sha256", UnsignedPayload)
+	if code := verify(r); code != "" {
+		t.Errorf("presigned with a payload hash header: %s", code)
+	}
+}
+
 func TestChunkedVector(t *testing.T) {
 	seed := "4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9"
 	sigs := []string{

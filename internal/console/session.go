@@ -26,6 +26,10 @@ const (
 	sessionCacheTTL = 30 * time.Second
 	// touchEvery limits how often last_seen_at is written back.
 	touchEvery = time.Minute
+	// ssoSessionMax ends a session single sign-on opened, even one in use.
+	// The console only hears about a removed account or group when someone
+	// signs in, so this is how long a removal can take to reach it.
+	ssoSessionMax = 8 * time.Hour
 )
 
 // principal is the logged-in user behind a request.
@@ -44,6 +48,7 @@ type sessions struct {
 	idle, max time.Duration
 	now       func() time.Time
 	log       *slog.Logger
+	ssoPolicy string // sessions opened under another policy are over; "" when single sign-on is off
 
 	mu    sync.Mutex
 	cache map[string]*cachedSession // session id -> entry
@@ -60,19 +65,37 @@ func tokenID(token string) string {
 }
 
 func (m *sessions) live(cs *store.ConsoleSession, now time.Time) bool {
-	return now.Sub(time.UnixMilli(cs.LastSeenAt)) < m.idle && now.Sub(time.UnixMilli(cs.CreatedAt)) < m.max
+	limit := m.max
+	if cs.SSO != "" {
+		if cs.SSO != m.ssoPolicy {
+			return false
+		}
+		limit = min(limit, ssoSessionMax)
+	}
+	return now.Sub(time.UnixMilli(cs.LastSeenAt)) < m.idle && now.Sub(time.UnixMilli(cs.CreatedAt)) < limit
 }
 
-// create opens a session for u and returns the token for its cookie.
-func (m *sessions) create(ctx context.Context, u *store.ConsoleUser, userAgent, ip string) (string, principal, error) {
+// create opens a session for u, as it was when it proved who it is, and
+// returns the token for its cookie. sso is the policy that let u in, "" for a
+// password.
+func (m *sessions) create(ctx context.Context, u *store.ConsoleUser, sso, userAgent, ip string) (string, principal, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", principal{}, err
 	}
 	token := base64.RawURLEncoding.EncodeToString(b[:])
 	now := m.now().UnixMilli()
-	cs := &store.ConsoleSession{ID: tokenID(token), UserID: u.ID, CreatedAt: now, LastSeenAt: now, UserAgent: userAgent, IP: ip}
+	cs := &store.ConsoleSession{ID: tokenID(token), UserID: u.ID, CreatedAt: now, LastSeenAt: now, UserAgent: userAgent, IP: ip, SSO: sso}
 	if err := m.st.CreateConsoleSession(ctx, cs); err != nil {
+		return "", principal{}, err
+	}
+	// A password change ends the sessions there are. If one came between the
+	// check and this session, it has missed it.
+	if cur, err := m.st.GetConsoleUser(ctx, u.ID); err != nil || cur.PasswordHash != u.PasswordHash {
+		_ = m.st.DeleteConsoleSession(ctx, cs.ID)
+		if err == nil || errors.Is(err, store.ErrNotFound) {
+			err = errUnauthorized
+		}
 		return "", principal{}, err
 	}
 	return token, principal{user: *u, session: *cs}, nil

@@ -412,6 +412,38 @@ func TestMigrateAgain(t *testing.T) {
 	}
 }
 
+// Sessions from before migration 8 do not say whether single sign-on opened
+// them, so those of accounts with an identity end.
+func TestMigrationEndsSessionsThatMayBeSSO(t *testing.T) {
+	ctx := context.Background()
+	dsn := "sqlite:" + filepath.Join(t.TempDir(), "m.db")
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`ALTER TABLE console_sessions DROP COLUMN sso`,
+		`DELETE FROM schema_migrations WHERE version >= 8`,
+		`INSERT INTO console_identities (issuer, subject, user_id, created_at) VALUES ('i', 's', 1, 1)`,
+		`INSERT INTO console_sessions (id, user_id, created_at, last_seen_at, user_agent, ip) VALUES ('linked', 1, 1, 1, '', ''), ('password', 2, 1, 1, '', '')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.GetConsoleSession(ctx, "linked"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session of a linked account: %v", err)
+	}
+	if cs, err := s.GetConsoleSession(ctx, "password"); err != nil || cs.SSO != "" {
+		t.Fatalf("session of a password account: %+v %v", cs, err)
+	}
+}
+
 func TestSQLitePathWithURICharacters(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "a#b?c%d")

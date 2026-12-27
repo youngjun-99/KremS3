@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,18 @@ const (
 	ssoIdentityTaken = "identity-taken"
 	ssoLinked        = "linked"
 )
+
+// ssoPolicy sums up who single sign-on lets in as what. Sessions remember it,
+// so changing the provider or the groups, or turning single sign-on off, ends
+// the sessions it opened before.
+func ssoPolicy(cfg config.SSO) string {
+	if !cfg.Enabled() {
+		return ""
+	}
+	raw, _ := json.Marshal([]any{cfg.Issuer, cfg.ClientID, cfg.AdminGroups, cfg.ViewerGroups}) // strings always marshal
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
 
 type sso struct {
 	cfg  config.SSO
@@ -259,13 +272,24 @@ func (c *Console) ssoLogin(w http.ResponseWriter, r *http.Request, _ *principal)
 }
 
 // ssoLink starts connecting an identity to the signed-in account. It is a
-// POST, which the CSRF header guards, so another site cannot start it.
+// POST, which the CSRF header guards, so another site cannot start it. It asks
+// for the password: an identity is a lasting way in, which someone at a
+// borrowed browser must not be able to add.
 func (c *Console) ssoLink(w http.ResponseWriter, r *http.Request, p *principal) error {
 	if c.sso == nil {
 		return errNoSSO
 	}
 	if !strings.EqualFold(r.Host, c.sso.base.Host) {
 		return conflict("open the console at " + c.sso.url("") + " to connect your account")
+	}
+	var req struct {
+		Current string `json:"current_password"`
+	}
+	if err := readJSON(w, r, 64<<10, &req); err != nil {
+		return err
+	}
+	if _, err := c.confirmPassword(r, p, req.Current); err != nil {
+		return err
 	}
 	target, err := c.sso.begin(w, p.user.ID)
 	if err != nil {
@@ -285,6 +309,10 @@ func (c *Console) ssoUnlink(w http.ResponseWriter, r *http.Request, p *principal
 		return conflict("this account has no password, so single sign-on is its only way in")
 	}
 	if err := c.st.UnlinkConsoleIdentity(r.Context(), u.ID); err != nil {
+		return err
+	}
+	// Whoever came in through it is logged out; this browser stays.
+	if err := c.sessions.revokeUser(r.Context(), u.ID, p.session.ID); err != nil {
 		return err
 	}
 	c.sessions.forgetUser(u.ID)
@@ -322,7 +350,7 @@ func (c *Console) ssoCallback(w http.ResponseWriter, r *http.Request, _ *princip
 	if err != nil {
 		return fail(id.Username, code, err)
 	}
-	if err := c.openSession(w, r, u); err != nil {
+	if err := c.openSession(w, r, u, c.sessions.ssoPolicy); err != nil {
 		return fail(u.Username, ssoFailed, err)
 	}
 	ssoDone(w, r, "")
@@ -342,6 +370,9 @@ func (c *Console) finishLink(w http.ResponseWriter, r *http.Request, userID int6
 		return nil
 	}
 	err = c.st.LinkConsoleIdentity(r.Context(), userID, id.Issuer, id.Subject)
+	if err == nil { // it may have replaced an identity others signed in with
+		err = c.sessions.revokeUser(r.Context(), userID, p.session.ID)
+	}
 	c.sessions.forgetUser(userID)
 	switch {
 	case errors.Is(err, store.ErrIdentityTaken):

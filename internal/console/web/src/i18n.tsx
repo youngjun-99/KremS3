@@ -93,7 +93,7 @@ const en = {
   ssoOnlyDesc: "This account was created by single sign-on. Its role follows your groups there.",
   ssoConnect: "connect",
   ssoDisconnect: "disconnect",
-  ssoDisconnectedOk: "Single sign-on is disconnected.",
+  ssoDisconnectedOk: "Single sign-on is disconnected; your other sessions were signed out.",
   ssoRoleHint: "set by single sign-on groups",
 
   // forced password change
@@ -341,7 +341,7 @@ const en = {
   creating: "creating…",
   editUserTitle: "edit user",
   resetPassword: "new password",
-  resetPasswordHint: "leave empty to keep; setting one signs out all of that user's sessions",
+  resetPasswordHint: "leave empty to keep; setting one signs out all of that user's sessions and disconnects single sign-on",
   requirePasswordChange: "require a password change at next sign-in",
   initialPasswordHint: "8+ characters (≤ 72 bytes); the user must change it at first sign-in",
   roleAdminDesc: "everything",
@@ -447,7 +447,7 @@ const ko: typeof en = {
   ssoOnlyDesc: "통합 로그인으로 만든 계정입니다. 역할은 로그인 서비스의 그룹을 따릅니다.",
   ssoConnect: "연결",
   ssoDisconnect: "연결 해제",
-  ssoDisconnectedOk: "통합 로그인 연결을 해제했습니다.",
+  ssoDisconnectedOk: "통합 로그인 연결을 해제했습니다. 다른 세션은 로그아웃되었습니다.",
   ssoRoleHint: "통합 로그인 그룹에 따라 정해집니다",
 
   // forced password change
@@ -694,7 +694,7 @@ const ko: typeof en = {
   creating: "생성 중…",
   editUserTitle: "사용자 수정",
   resetPassword: "새 비밀번호",
-  resetPasswordHint: "비워 두면 그대로입니다. 정하면 그 사용자의 세션이 모두 끊깁니다",
+  resetPasswordHint: "비워 두면 그대로입니다. 정하면 그 사용자의 세션이 모두 끊기고 통합 로그인 연결도 풀립니다",
   requirePasswordChange: "다음 로그인 때 비밀번호 변경 요구",
   initialPasswordHint: "8자 이상 (최대 72바이트). 첫 로그인 때 바꾸게 됩니다",
   roleAdminDesc: "모든 작업",

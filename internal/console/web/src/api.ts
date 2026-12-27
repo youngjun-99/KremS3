@@ -370,7 +370,8 @@ export const api = {
   /** Name of the single sign-on provider, "" when it is off. */
   authMethods: () => req<{ sso: string }>("GET", "/api/auth/methods"),
   /** Starts connecting single sign-on; the browser then goes to url. */
-  linkSso: () => req<{ url: string }>("POST", "/api/auth/sso/link"),
+  linkSso: (currentPassword: string) =>
+    req<{ url: string }>("POST", "/api/auth/sso/link", { current_password: currentPassword }),
   unlinkSso: () => req<void>("DELETE", "/api/auth/sso/link"),
   logout: () => req<void>("POST", "/api/auth/logout"),
   me: () => req<User>("GET", "/api/auth/me"),

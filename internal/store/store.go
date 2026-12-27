@@ -495,4 +495,14 @@ var migrations = []struct{ sqlite, mysql []string }{
 			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
 		},
 	},
+	{ // 8: which sessions single sign-on opened. Older ones do not say, so accounts with an identity sign in again
+		sqlite: []string{
+			`ALTER TABLE console_sessions ADD COLUMN sso TEXT NOT NULL DEFAULT ''`,
+			`DELETE FROM console_sessions WHERE user_id IN (SELECT user_id FROM console_identities)`,
+		},
+		mysql: []string{
+			`ALTER TABLE console_sessions ADD COLUMN sso VARCHAR(64) NOT NULL DEFAULT ''`,
+			`DELETE FROM console_sessions WHERE user_id IN (SELECT user_id FROM console_identities)`,
+		},
+	},
 }

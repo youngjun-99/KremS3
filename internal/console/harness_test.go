@@ -51,13 +51,25 @@ type harness struct {
 	flaky   map[string]*flaky
 	clock   *clock
 	dsn     string
+	log     bytes.Buffer // what the console logged while starting
+}
+
+// firstPassword reads the first account's password where an operator would:
+// in the log.
+func (h *harness) firstPassword() string {
+	h.t.Helper()
+	_, rest, ok := strings.Cut(h.log.String(), " password=")
+	if !ok {
+		h.t.Fatalf("no password in the log: %s", h.log.String())
+	}
+	return strings.Fields(rest)[0]
 }
 
 type opts struct {
 	hotQuota, coldQuota string
 	hotPools            string
 	extra               string // appended to the YAML
-	freshAdmin          bool   // keep the bootstrap admin/admin instead of seeding admin/adminPassword
+	freshAdmin          bool   // keep the first account the console makes instead of seeding admin/adminPassword
 }
 
 // flaky lets a test make a fake backend fail every request.
@@ -72,6 +84,17 @@ func (f *flaky) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.h.ServeHTTP(w, r)
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 type clock struct {
@@ -213,9 +236,10 @@ func (h *harness) newConsole() *console.Console {
 		"index.html":         {Data: []byte("<!doctype html><title>krems3</title>")},
 		"assets/app-1a2b.js": {Data: []byte("console.log(1)")},
 	})
+	h.log.Reset()
 	c, err := console.New(context.Background(), console.Options{
 		Config: h.app.Config, Store: h.app.Store, Budget: h.app.Budget, Gateway: h.app.Gateway,
-		Version: "test", StartedAt: time.UnixMilli(1_700_000_000_000), Logger: h.app.Log, WakeJobs: h.app.Jobs.Wake,
+		Version: "test", StartedAt: time.UnixMilli(1_700_000_000_000), Logger: slog.New(slog.NewTextHandler(&lockedWriter{w: &h.log}, nil)), WakeJobs: h.app.Jobs.Wake,
 		WakeDrain: h.app.Drainer.Wake, Tiering: h.app.Tiering.Status,
 		BcryptCost: bcrypt.MinCost, Now: h.clock.Now, UI: ui,
 	})

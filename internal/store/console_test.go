@@ -83,6 +83,29 @@ func TestConsoleUsers(t *testing.T) {
 	}
 }
 
+// Two password changes that both checked the old one: only the first counts.
+func TestPasswordChangeNeedsTheHashItChecked(t *testing.T) {
+	for name, s := range consoleStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			u := &ConsoleUser{Username: "eve", Role: RoleViewer, PasswordHash: "old"}
+			if err := s.CreateConsoleUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			old, first, second := "old", "first", "second"
+			if _, err := s.UpdateConsoleUser(ctx, u.ID, ConsoleUserChange{PasswordHash: &first, IfPasswordHash: &old}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.UpdateConsoleUser(ctx, u.ID, ConsoleUserChange{PasswordHash: &second, IfPasswordHash: &old}); !errors.Is(err, ErrStalePassword) {
+				t.Fatalf("stale change: %v", err)
+			}
+			if got, _ := s.GetConsoleUser(ctx, u.ID); got.PasswordHash != first {
+				t.Fatalf("password hash %q", got.PasswordHash)
+			}
+		})
+	}
+}
+
 func TestConsoleSessions(t *testing.T) {
 	for name, s := range consoleStores(t) {
 		t.Run(name, func(t *testing.T) {

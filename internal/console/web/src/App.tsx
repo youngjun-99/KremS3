@@ -84,7 +84,7 @@ export default function App() {
     return <Login onLogin={(u) => setUser(u)} />;
   }
 
-  // Bootstrap admin/admin (or any flagged account) must set a new password
+  // The first admin (or any flagged account) must set a new password
   // before anything else is reachable.
   if (user.must_change_password) {
     return (

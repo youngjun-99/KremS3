@@ -15,7 +15,12 @@ import (
 
 func TestBootstrapDefaultAdmin(t *testing.T) {
 	forEachDB(t, opts{freshAdmin: true}, func(t *testing.T, h *harness) {
-		c, u := h.login("admin", "admin")
+		first := h.firstPassword()
+		if len(first) < 20 {
+			t.Fatalf("first password %q", first)
+		}
+		h.client().expectErr(401, "unauthorized", "POST", "/api/auth/login", map[string]string{"username": "admin", "password": "admin"})
+		c, u := h.login("admin", first)
 		if u.Username != "admin" || u.Role != "admin" || !u.MustChangePassword || u.LastLoginAt == 0 {
 			t.Fatalf("bootstrap admin %+v", u)
 		}
@@ -29,32 +34,33 @@ func TestBootstrapDefaultAdmin(t *testing.T) {
 		if !me.MustChangePassword {
 			t.Fatalf("me %+v", me)
 		}
-		c.expectErr(400, "invalid", "POST", "/api/users/me/password", map[string]string{"current_password": "admin", "new_password": "short"})
+		c.expectErr(400, "invalid", "POST", "/api/users/me/password", map[string]string{"current_password": first, "new_password": "short"})
 		c.expectErr(400, "invalid", "POST", "/api/users/me/password", map[string]string{"current_password": "wrong", "new_password": "long enough now"})
-		c.expect(204, "POST", "/api/users/me/password", map[string]string{"current_password": "admin", "new_password": "long enough now"})
+		c.expect(204, "POST", "/api/users/me/password", map[string]string{"current_password": first, "new_password": "long enough now"})
 		c.expect(200, "GET", "/api/auth/me", nil).decode(t, &me)
 		if me.MustChangePassword {
 			t.Fatalf("still must change: %+v", me)
 		}
 		c.expect(200, "GET", "/api/overview", nil)
 
-		// A restart does not create another admin, and admin/admin is gone.
+		// A restart does not create another admin, and the first password is gone.
 		h.newConsole()
 		if n, err := h.app.Store.CountConsoleUsers(context.Background()); err != nil || n != 1 {
 			t.Fatalf("users after restart: %d %v", n, err)
 		}
-		h.client().expectErr(401, "unauthorized", "POST", "/api/auth/login", map[string]string{"username": "admin", "password": "admin"})
+		h.client().expectErr(401, "unauthorized", "POST", "/api/auth/login", map[string]string{"username": "admin", "password": first})
 		h.login("admin", "long enough now")
 	})
 }
 
-// The bootstrap admin/admin renames itself after the forced password change,
+// The first account renames itself after the forced password change,
 // the way dotgan's account menu does it.
 func TestRenameMe(t *testing.T) {
 	forEachDB(t, opts{freshAdmin: true}, func(t *testing.T, h *harness) {
-		c, _ := h.login("admin", "admin")
+		first := h.firstPassword()
+		c, _ := h.login("admin", first)
 		c.expectErr(403, "password_change_required", "PATCH", "/api/users/me", map[string]string{"username": "yj"})
-		c.expect(204, "POST", "/api/users/me/password", map[string]string{"current_password": "admin", "new_password": "long enough now"})
+		c.expect(204, "POST", "/api/users/me/password", map[string]string{"current_password": first, "new_password": "long enough now"})
 
 		var me user
 		c.expect(200, "PATCH", "/api/users/me", map[string]string{"username": "  YJ.Ro "}).decode(t, &me)
