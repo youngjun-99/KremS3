@@ -7,7 +7,7 @@ import { AuthShell } from "./AuthShell";
 
 /**
  * Full-screen gate shown while must_change_password is set (e.g. the
- * bootstrap admin/admin account). The server answers every other endpoint
+ * first admin account). The server answers every other endpoint
  * with 403 password_change_required until a new password is chosen.
  */
 export function ForcePasswordChange({

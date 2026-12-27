@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -143,6 +144,46 @@ func TestObjectLifecycle(t *testing.T) {
 		if resp.StatusCode != 400 {
 			t.Fatalf("chunked PUT: %d", resp.StatusCode)
 		}
+	})
+}
+
+// A viewer may not use up the monthly requests the applications live on.
+func TestViewerDownloadsAreLimited(t *testing.T) {
+	const file = "/api/object/download?bucket=images&key=a.txt"
+	start := func(t *testing.T, o opts) (h *harness, admin, viewer *client) {
+		h = newHarness(t, o, sqliteDSN(t))
+		admin = h.admin()
+		admin.expect(201, "PUT", "/api/object?bucket=images&key=a.txt", "hello")
+		viewer, _ = h.newUser(admin, "eve", "viewer")
+		return h, admin, viewer
+	}
+	t.Run("per day", func(t *testing.T) {
+		h, admin, viewer := start(t, opts{})
+		for range 500 {
+			viewer.expect(200, "GET", file, nil)
+		}
+		if r := viewer.expect(429, "GET", file, nil); r.code(t) != "slow_down" || r.header.Get("Retry-After") == "" {
+			t.Fatalf("%v %s", r.header, r.body)
+		}
+		viewer.expect(200, "HEAD", file, nil) // costs the backend nothing
+		admin.expect(200, "GET", file, nil)
+		h.clock.advance(11 * time.Hour)
+		viewer.expect(429, "GET", file, nil)
+		h.clock.advance(13*time.Hour + time.Minute)
+		viewer, _ = h.login("eve", "eve-password")
+		viewer.expect(200, "GET", file, nil)
+	})
+	t.Run("reserve", func(t *testing.T) {
+		_, admin, viewer := start(t, opts{hotPools: "[{name: reads, ops: [GetObject], limit: 10}]"})
+		for range 8 {
+			viewer.expect(200, "GET", file, nil)
+		}
+		viewer.expectErr(429, "slow_down", "GET", file, nil)
+		admin.expect(200, "GET", file, nil)
+	})
+	t.Run("missing", func(t *testing.T) {
+		_, _, viewer := start(t, opts{})
+		viewer.expectErr(404, "not_found", "GET", "/api/object/download?bucket=images&key=nope", nil)
 	})
 }
 

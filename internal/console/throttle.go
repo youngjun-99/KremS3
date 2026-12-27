@@ -7,7 +7,8 @@ import (
 
 // throttle limits password guesses per username: after maxFailures wrong
 // passwords within window, the username is refused (even with the right
-// password) until window has passed since the first of them.
+// password) until window has passed since the first of them. It also counts
+// viewers' downloads the same way.
 type throttle struct {
 	maxFailures int
 	window      time.Duration

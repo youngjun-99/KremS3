@@ -101,7 +101,7 @@ func (c *Console) updateUser(w http.ResponseWriter, r *http.Request, p *principa
 		if err != nil {
 			return err
 		}
-		ch.PasswordHash = &hash
+		ch.PasswordHash, ch.ResetIdentity = &hash, true
 	}
 	if req.MustChangePassword != nil && *req.MustChangePassword && req.Password == nil {
 		// Changing a password needs the current one, so this would lock an
@@ -136,7 +136,7 @@ func (c *Console) updateUser(w http.ResponseWriter, r *http.Request, p *principa
 }
 
 // updateMe lets any signed-in account change its own login id and display
-// name, e.g. renaming the bootstrap admin/admin right after the first login.
+// name, e.g. renaming the first account right after the first login.
 // Sessions point at the account id, so they stay signed in.
 func (c *Console) updateMe(w http.ResponseWriter, r *http.Request, p *principal) error {
 	var req struct {

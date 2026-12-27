@@ -160,10 +160,15 @@ func (c *Console) getObject(w http.ResponseWriter, r *http.Request, _ *principal
 
 // downloadObject streams an object through the gateway's GetObject, so the
 // read is charged to the backend's budget like any other.
-func (c *Console) downloadObject(w http.ResponseWriter, r *http.Request, _ *principal) error {
+func (c *Console) downloadObject(w http.ResponseWriter, r *http.Request, p *principal) error {
 	bucket, key, err := c.bucketKey(r)
 	if err != nil {
 		return err
+	}
+	if r.Method != http.MethodHead && p.user.Role != store.RoleAdmin {
+		if err := c.viewerDownload(r, p, bucket, key); err != nil {
+			return err
+		}
 	}
 	name := key[strings.LastIndexByte(key, '/')+1:]
 	if name == "" {
@@ -179,6 +184,29 @@ func (c *Console) downloadObject(w http.ResponseWriter, r *http.Request, _ *prin
 		return nil
 	}
 	return s3Error(d.status, d.errBody.Bytes())
+}
+
+// viewerDownload counts a download by a viewer, or refuses it when it would eat
+// into what the applications need (see viewerDownloads).
+func (c *Console) viewerDownload(r *http.Request, p *principal, bucket, key string) error {
+	o, err := c.st.Get(r.Context(), bucket, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return notFound("no such object")
+	}
+	if err != nil {
+		return err
+	}
+	if c.budget.Headroom(o.Backend, "GetObject") <= viewerReserve {
+		return errorf(http.StatusTooManyRequests, "slow_down", "the rest of this month's requests on "+o.Backend+" is kept for applications; ask an admin for the file")
+	}
+	id := strconv.FormatInt(p.user.ID, 10)
+	if wait, blocked := c.downloads.blocked(id); blocked {
+		e := errorf(http.StatusTooManyRequests, "slow_down", "you have reached today's download limit; try again later")
+		e.retryAfter = wait
+		return e
+	}
+	c.downloads.fail(id)
+	return nil
 }
 
 // putObject stores the request body through the gateway's PutObject.

@@ -466,6 +466,25 @@ func TestAuth(t *testing.T) {
 	if resp.StatusCode != 200 || string(b) != "hello presigned" {
 		t.Fatalf("presigned: %d %q", resp.StatusCode, b)
 	}
+	// A presigned upload cannot be turned into a copy of another object.
+	put, err := s3.NewPresignClient(h.s3).PresignPutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("images"), Key: aws.String("upload.txt")}, s3.WithPresignExpires(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for source, want := range map[string]int{"/images/shared.txt": 403, "": 200} {
+		req, _ := http.NewRequest("PUT", put.URL, strings.NewReader(""))
+		if source != "" {
+			req.Header.Set("X-Amz-Copy-Source", source)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("presigned PUT with copy source %q: %d, want %d", source, resp.StatusCode, want)
+		}
+	}
 	if _, err := h.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("nope"), Key: aws.String("x")}); apiCode(err) != "NoSuchBucket" {
 		t.Fatalf("unknown bucket: %v", err)
 	}

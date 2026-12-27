@@ -32,6 +32,7 @@ export function AccountModal({
   // name of the provider, "" while unknown or off
   const [sso, setSso] = useState("");
   const [ssoBusy, setSsoBusy] = useState(false);
+  const [ssoPassword, setSsoPassword] = useState("");
   useEffect(() => {
     api
       .authMethods()
@@ -119,17 +120,16 @@ export function AccountModal({
             </p>
           </div>
           {me.has_password && (
-            <button
-              type="button"
-              className={`btn ${me.sso ? "" : "btn-primary"}`}
-              disabled={ssoBusy}
-              onClick={async () => {
+            <form
+              className="max-w-sm space-y-4"
+              onSubmit={async (e) => {
+                e.preventDefault();
                 setSsoBusy(true);
                 setError(null);
                 setSuccess(null);
                 try {
                   if (!me.sso) {
-                    window.location.assign((await api.linkSso()).url);
+                    window.location.assign((await api.linkSso(ssoPassword)).url);
                     return; // stays busy until the browser has left
                   }
                   await api.unlinkSso();
@@ -138,11 +138,34 @@ export function AccountModal({
                 } catch (err) {
                   setError(errorText(err, t));
                 }
+                setSsoPassword("");
                 setSsoBusy(false);
               }}
             >
-              {me.sso ? t("ssoDisconnect") : t("ssoConnect")}
-            </button>
+              {!me.sso && (
+                <div>
+                  <label className="label mb-1.5 block" htmlFor="sso-password">
+                    {t("currentPassword")}
+                  </label>
+                  <input
+                    id="sso-password"
+                    className="field"
+                    type="password"
+                    value={ssoPassword}
+                    onChange={(e) => setSsoPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                  />
+                </div>
+              )}
+              <button
+                type="submit"
+                className={`btn ${me.sso ? "" : "btn-primary"}`}
+                disabled={ssoBusy || (!me.sso && !ssoPassword)}
+              >
+                {me.sso ? t("ssoDisconnect") : t("ssoConnect")}
+              </button>
+            </form>
           )}
         </div>
       )}

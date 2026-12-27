@@ -111,7 +111,11 @@ console:
 
 // visit makes a request at the console's public address.
 func (h *harness) visit(method, target string, cookies ...*http.Cookie) *http.Response {
-	r := httptest.NewRequest(method, target, nil)
+	return h.visitWith(method, target, "", cookies...)
+}
+
+func (h *harness) visitWith(method, target, body string, cookies ...*http.Cookie) *http.Response {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
 	r.Header.Set(console.CSRFHeader, "1")
 	for _, c := range cookies {
 		if c != nil {
@@ -235,26 +239,147 @@ func TestSSOStartsAtTheConsoleURL(t *testing.T) {
 	}
 }
 
+// session signs in with a password and returns the cookie.
+func (h *harness) session(name, pw string) *http.Cookie {
+	h.t.Helper()
+	return sessionCookie(h.t, h.client().expect(200, "POST", "/api/auth/login", map[string]string{"username": name, "password": pw}))
+}
+
+func (h *harness) alive(cookie *http.Cookie) bool {
+	return h.visit("GET", "https://console.test/api/auth/me", cookie).StatusCode == 200
+}
+
+const ssoLink = "https://console.test/api/auth/sso/link"
+
+// link connects the identity of idp to the account behind cookie.
+func (h *harness) link(idp *fakeIDP, cookie *http.Cookie, password string) string {
+	h.t.Helper()
+	res := h.visitWith("POST", ssoLink, `{"current_password":"`+password+`"}`, cookie)
+	var body struct{ URL string }
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil || res.StatusCode != 200 {
+		h.t.Fatalf("link = %d %v", res.StatusCode, err)
+	}
+	return h.visit("GET", ssoCallback+idp.authorize(h.t, body.URL), cookieNamed(res, flowCookie), cookie).Header.Get("Location")
+}
+
+func TestSSOLinkNeedsThePassword(t *testing.T) {
+	idp := newFakeIDP(t)
+	h := newHarness(t, ssoOpts(idp), sqliteDSN(t))
+	owner := h.session("admin", adminPassword)
+	for _, body := range []string{"", "{}", `{"current_password":"guess"}`} {
+		if res := h.visitWith("POST", ssoLink, body, owner); res.StatusCode != 400 || cookieNamed(res, flowCookie) != nil {
+			t.Fatalf("link with body %q = %d", body, res.StatusCode)
+		}
+	}
+	// Guesses here count like guesses at the sign-in page.
+	for range 5 {
+		h.visitWith("POST", ssoLink, `{"current_password":"guess"}`, owner)
+	}
+	if res := h.visitWith("POST", ssoLink, `{"current_password":"`+adminPassword+`"}`, owner); res.StatusCode != 429 {
+		t.Fatalf("after many guesses: %d", res.StatusCode)
+	}
+
+	idp.claims = map[string]any{"sub": "u1", "preferred_username": "sso-only", "groups": []string{"staff"}}
+	if res := h.visitWith("POST", ssoLink, `{"current_password":""}`, cookieNamed(h.ssoSignIn(idp), console.CookieName)); res.StatusCode != 409 {
+		t.Fatalf("an account without a password: %d", res.StatusCode)
+	}
+}
+
+func TestSSOLinkAndUnlinkEndOtherSessions(t *testing.T) {
+	idp := newFakeIDP(t)
+	forEachDB(t, ssoOpts(idp), func(t *testing.T, h *harness) {
+		owner, elsewhere := h.session("admin", adminPassword), h.session("admin", adminPassword)
+		idp.claims = map[string]any{"sub": "u1", "preferred_username": "admin"}
+		if got := h.link(idp, owner, adminPassword); got != "/?sso=linked" {
+			t.Fatal(got)
+		}
+		if !h.alive(owner) || h.alive(elsewhere) {
+			t.Fatal("linking must end the other sessions and only those")
+		}
+		viaSSO := cookieNamed(h.ssoSignIn(idp), console.CookieName)
+		if !h.alive(viaSSO) {
+			t.Fatal("no single sign-on session")
+		}
+		h.visit("DELETE", ssoLink, owner)
+		if !h.alive(owner) || h.alive(viaSSO) {
+			t.Fatal("unlinking must end the other sessions and only those")
+		}
+	})
+}
+
+func TestAdminResetDropsTheLink(t *testing.T) {
+	idp := newFakeIDP(t)
+	forEachDB(t, ssoOpts(idp), func(t *testing.T, h *harness) {
+		admin := h.admin()
+		_, bob := h.newUser(admin, "bob", store.RoleViewer)
+		idp.claims = map[string]any{"sub": "u1", "preferred_username": "bob"}
+		h.link(idp, h.session("bob", "bob-password"), "bob-password")
+		viaSSO := cookieNamed(h.ssoSignIn(idp), console.CookieName)
+		admin.expect(200, "PATCH", fmt.Sprintf("/api/users/%d", bob.ID), map[string]string{"display_name": "Bob"})
+		if !h.alive(viaSSO) {
+			t.Fatal("an unrelated edit ended the session")
+		}
+		var got user
+		admin.expect(200, "PATCH", fmt.Sprintf("/api/users/%d", bob.ID), map[string]string{"password": "reset-password"}).decode(t, &got)
+		if got.SSO || h.alive(viaSSO) {
+			t.Fatalf("after a reset: %+v", got)
+		}
+		wantRefused(t, h.ssoSignIn(idp), "denied")
+	})
+}
+
+// Someone removed from the groups never signs in again, so the console does
+// not hear about it: their session has to end by itself.
+func TestSSOSessionsAreShort(t *testing.T) {
+	idp := newFakeIDP(t)
+	forEachDB(t, ssoOpts(idp), func(t *testing.T, h *harness) {
+		idp.claims = map[string]any{"sub": "u1", "preferred_username": "dev", "groups": []string{"staff"}}
+		viaSSO, password := cookieNamed(h.ssoSignIn(idp), console.CookieName), h.session("admin", adminPassword)
+		for range 7 {
+			h.clock.advance(time.Hour)
+			if !h.alive(viaSSO) {
+				t.Fatal("ended too early")
+			}
+		}
+		h.clock.advance(61 * time.Minute)
+		if h.alive(viaSSO) || !h.alive(password) {
+			t.Fatal("8 hours must end the single sign-on session and only that")
+		}
+	})
+}
+
+func TestChangingTheSSOPolicyEndsItsSessions(t *testing.T) {
+	idp := newFakeIDP(t)
+	forEachDB(t, ssoOpts(idp), func(t *testing.T, h *harness) {
+		idp.claims = map[string]any{"sub": "u1", "preferred_username": "dev", "groups": []string{"staff"}}
+		viaSSO, password := cookieNamed(h.ssoSignIn(idp), console.CookieName), h.session("admin", adminPassword)
+		h.console = h.newConsole() // a plain restart
+		if !h.alive(viaSSO) {
+			t.Fatal("a restart ended the session")
+		}
+		h.app.Config.Console.SSO.ViewerGroups = []string{"others"}
+		h.console = h.newConsole()
+		if h.alive(viaSSO) || !h.alive(password) {
+			t.Fatal("new groups must end the single sign-on session and only that")
+		}
+		viaSSO = cookieNamed(func() *http.Response { idp.claims["groups"] = []string{"others"}; return h.ssoSignIn(idp) }(), console.CookieName)
+		h.app.Config.Console.SSO.Issuer = ""
+		h.console = h.newConsole()
+		if h.alive(viaSSO) || !h.alive(password) {
+			t.Fatal("turning single sign-on off must end its session and only that")
+		}
+	})
+}
+
 func TestSSOLinksAPasswordAccount(t *testing.T) {
 	idp := newFakeIDP(t)
 	forEachDB(t, ssoOpts(idp), func(t *testing.T, h *harness) {
 		h.newUser(h.admin(), "other", store.RoleViewer)
-		session := func(name, pw string) *http.Cookie {
-			c := h.client()
-			c.expect(200, "POST", "/api/auth/login", map[string]string{"username": name, "password": pw})
-			u, _ := url.Parse(h.url)
-			for _, k := range c.hc.Jar.Cookies(u) {
-				if k.Name == console.CookieName {
-					return k
-				}
-			}
-			t.Fatal("no session cookie")
-			return nil
-		}
-		owner, other := session("admin", adminPassword), session("other", "other-password")
+		owner, other := h.session("admin", adminPassword), h.session("other", "other-password")
+		passwords := map[*http.Cookie]string{owner: adminPassword, other: "other-password"}
 		idp.claims = map[string]any{"sub": "u1", "preferred_username": "admin"}
 		link := func(starter, finisher *http.Cookie) string {
-			res := h.visit("POST", "https://console.test/api/auth/sso/link", starter)
+			res := h.visitWith("POST", ssoLink, `{"current_password":"`+passwords[starter]+`"}`, starter)
 			var body struct{ URL string }
 			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 				t.Fatal(err)

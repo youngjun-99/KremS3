@@ -94,7 +94,7 @@ jobs:
 console:                       # 관리 콘솔 (웹 UI + /api). S3와 다른 포트에서 연다
   listen: 10.0.0.10:9001      # 기본 :9001, off면 끈다. VPN 안에서만 연다
   session_idle: 12h            # 이만큼 안 쓰면 로그아웃
-  session_max: 7d              # 로그인하고 이만큼 지나면 무조건 로그아웃
+  session_max: 7d              # 로그인하고 이만큼 지나면 무조건 로그아웃 (통합 로그인은 길어도 8시간)
   # sso:                       # 통합 로그인 (OpenID Connect). issuer가 없으면 꺼진다
   #   name: authentik          # 로그인 버튼에 보이는 이름
   #   issuer: https://auth.example.com/application/o/krems3/
@@ -103,7 +103,7 @@ console:                       # 관리 콘솔 (웹 UI + /api). S3와 다른 포
   #   console_url: https://storage.example.com   # 콘솔을 여는 주소
   #   admin_groups: [admins]   # 이 그룹은 admin
   #   viewer_groups: [staff]   # 이 그룹은 viewer
-  # 첫 계정: 계정이 하나도 없으면 admin/admin을 만든다. 첫 로그인 때 비밀번호를 바꿔야 하고,
+  # 첫 계정: 계정이 하나도 없으면 admin을 만들고 임의의 비밀번호를 로그에 남긴다. 첫 로그인 때 바꿔야 하고,
   # 아이디는 계정 메뉴에서 바꾼다.
 
 log:

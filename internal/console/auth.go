@@ -89,17 +89,18 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request, _ *principal) er
 		return bad
 	}
 	c.throttle.reset(username)
-	if err := c.openSession(w, r, u); err != nil {
+	if err := c.openSession(w, r, u, ""); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, toUserView(u))
 	return nil
 }
 
-// openSession signs u in to this browser.
-func (c *Console) openSession(w http.ResponseWriter, r *http.Request, u *store.ConsoleUser) error {
+// openSession signs u in to this browser. sso is the single sign-on policy
+// that let u in, "" for a password.
+func (c *Console) openSession(w http.ResponseWriter, r *http.Request, u *store.ConsoleUser, sso string) error {
 	c.sessions.gc(r.Context())
-	token, _, err := c.sessions.create(r.Context(), u, r.UserAgent(), clientIP(r))
+	token, _, err := c.sessions.create(r.Context(), u, sso, r.UserAgent(), clientIP(r))
 	if err != nil {
 		return err
 	}
@@ -126,6 +127,26 @@ func (c *Console) me(w http.ResponseWriter, r *http.Request, p *principal) error
 	return nil
 }
 
+// confirmPassword checks the password of the signed-in account again, before
+// something a borrowed session must not be able to do.
+func (c *Console) confirmPassword(r *http.Request, p *principal, password string) (*store.ConsoleUser, error) {
+	if err := c.throttled(p.user.Username); err != nil {
+		return nil, err
+	}
+	u, err := c.st.GetConsoleUser(r.Context(), p.user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if u.PasswordHash == "" {
+		return nil, conflict("this account signs in through single sign-on and has no password")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		c.throttle.fail(p.user.Username)
+		return nil, invalid("the current password is wrong")
+	}
+	return u, nil
+}
+
 func (c *Console) changePassword(w http.ResponseWriter, r *http.Request, p *principal) error {
 	var req struct {
 		Current string `json:"current_password"`
@@ -134,19 +155,9 @@ func (c *Console) changePassword(w http.ResponseWriter, r *http.Request, p *prin
 	if err := readJSON(w, r, 64<<10, &req); err != nil {
 		return err
 	}
-	if err := c.throttled(p.user.Username); err != nil {
-		return err
-	}
-	u, err := c.st.GetConsoleUser(r.Context(), p.user.ID)
+	u, err := c.confirmPassword(r, p, req.Current)
 	if err != nil {
 		return err
-	}
-	if u.PasswordHash == "" {
-		return conflict("this account signs in through single sign-on and has no password")
-	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Current)) != nil {
-		c.throttle.fail(p.user.Username)
-		return invalid("the current password is wrong")
 	}
 	if err := checkPassword(req.New); err != nil {
 		return err
@@ -156,7 +167,12 @@ func (c *Console) changePassword(w http.ResponseWriter, r *http.Request, p *prin
 		return err
 	}
 	no := false
-	if _, err := c.st.UpdateConsoleUser(r.Context(), u.ID, store.ConsoleUserChange{PasswordHash: &hash, MustChangePassword: &no}); err != nil {
+	_, err = c.st.UpdateConsoleUser(r.Context(), u.ID, store.ConsoleUserChange{PasswordHash: &hash, MustChangePassword: &no,
+		IfPasswordHash: &u.PasswordHash})
+	if errors.Is(err, store.ErrStalePassword) {
+		return conflict("the password was changed somewhere else at the same time; sign in again")
+	}
+	if err != nil {
 		return err
 	}
 	// Whoever else knew the old password is logged out; this browser stays.

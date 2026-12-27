@@ -141,6 +141,9 @@ func (v *Verifier) verifyHeader(r *http.Request, q url.Values, h string) (*Auth,
 	if !contains(signed, "host") {
 		return nil, errf("AuthorizationHeaderMalformed", "host must be signed")
 	}
+	if e := unsignedHeader(r, signed, false); e != nil {
+		return nil, e
+	}
 	headers := requestHeaders(r, signed)
 	sc := scope(cred.date, cred.region, cred.service)
 	cr := canonicalRequest(r.Method, rawPath(r), CanonicalQuery(q), headers, signed, payload)
@@ -194,6 +197,12 @@ func (v *Verifier) verifyPresigned(r *http.Request, q url.Values) (*Auth, error)
 		payload = UnsignedPayload
 	}
 	signed := strings.Split(signedHeaders, ";")
+	if !contains(signed, "host") {
+		return nil, errf("AuthorizationQueryParametersError", "host must be signed")
+	}
+	if e := unsignedHeader(r, signed, true); e != nil {
+		return nil, e
+	}
 	headers := requestHeaders(r, signed)
 	sc := scope(cred.date, cred.region, cred.service)
 	cr := canonicalRequest(r.Method, rawPath(r), CanonicalQuery(q, "X-Amz-Signature"), headers, signed, payload)
@@ -206,6 +215,23 @@ func (v *Verifier) verifyPresigned(r *http.Request, q url.Values) (*Auth, error)
 		AccessKey: cred.accessKey, AmzDate: amzDate, Scope: sc, Region: cred.region,
 		SigningKey: key, Signature: sig, PayloadHash: payload, Presigned: true,
 	}, nil
+}
+
+// unsignedHeader refuses a request with an x-amz-* header its signature does
+// not cover, as S3 does. Those headers change what a request does (copy
+// source, metadata), so whoever holds a presigned URL or sits on the way
+// could otherwise turn it into another request. The payload hash of a
+// presigned request comes from its query, so the header has no effect there
+// and some clients send it unsigned.
+func unsignedHeader(r *http.Request, signed []string, presigned bool) *Error {
+	for name := range r.Header {
+		h := strings.ToLower(name)
+		if !strings.HasPrefix(h, "x-amz-") || contains(signed, h) || (presigned && h == "x-amz-content-sha256") {
+			continue
+		}
+		return errf("AccessDenied", "There were headers present in the request which were not signed: "+h)
+	}
+	return nil
 }
 
 // requestHeaders collects the canonical values of the signed headers.

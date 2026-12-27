@@ -10,6 +10,7 @@ package console
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -39,6 +40,12 @@ const (
 
 	loginMaxFailures = 5
 	loginWindow      = 15 * time.Minute
+
+	// Every download is a request on the backend's monthly allowance, which
+	// the applications behind the gateway live on. A viewer gets this many a
+	// day, and none once only viewerReserve of the allowance is left.
+	viewerDownloads = 500
+	viewerReserve   = 0.2
 )
 
 type Options struct {
@@ -76,11 +83,12 @@ type Console struct {
 	now       func() time.Time
 	cost      int
 
-	sessions *sessions
-	throttle *throttle
-	sso      *sso // nil when single sign-on is off
-	api      *http.ServeMux
-	ui       http.Handler
+	sessions  *sessions
+	throttle  *throttle
+	downloads *throttle // counts what each viewer downloads, by account id
+	sso       *sso      // nil when single sign-on is off
+	api       *http.ServeMux
+	ui        http.Handler
 
 	dummyOnce sync.Once
 	dummyHash []byte // compared against for unknown usernames, to equalise timing
@@ -124,6 +132,8 @@ func New(ctx context.Context, o Options) (*Console, error) {
 	}
 	c.sessions = newSessions(c.st, time.Duration(c.cfg.Console.SessionIdle), time.Duration(c.cfg.Console.SessionMax), c.now, c.log)
 	c.throttle = newThrottle(loginMaxFailures, loginWindow, c.now)
+	c.downloads = newThrottle(viewerDownloads, 24*time.Hour, c.now)
+	c.sessions.ssoPolicy = ssoPolicy(c.cfg.Console.SSO)
 	c.sso = newSSO(c.cfg.Console.SSO, c.now)
 	if err := c.bootstrap(ctx); err != nil {
 		return nil, fmt.Errorf("console: creating the first admin: %w", err)
@@ -133,24 +143,27 @@ func New(ctx context.Context, o Options) (*Console, error) {
 	return c, nil
 }
 
-// bootstrap creates admin/admin on an empty console_users table. The
-// account must change its password at first login and can then rename
+// bootstrap creates the account admin on an empty console_users table, with a
+// random password that only the log shows. A fixed one would let whoever
+// reaches the console first take it over. The account must change its password
+// at first login and can then rename
 // itself from the account menu (PATCH /api/users/me).
 func (c *Console) bootstrap(ctx context.Context) error {
 	n, err := c.st.CountConsoleUsers(ctx)
 	if err != nil || n > 0 {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte("admin"), c.cost)
+	password := rand.Text()
+	hash, err := c.hash(password)
 	if err != nil {
 		return err
 	}
 	u := &store.ConsoleUser{Username: "admin", DisplayName: "Administrator", Role: store.RoleAdmin,
-		PasswordHash: string(hash), MustChangePassword: true}
+		PasswordHash: hash, MustChangePassword: true}
 	if err := c.st.CreateConsoleUser(ctx, u); err != nil {
 		return err
 	}
-	c.log.Warn("console: created the first account admin/admin; it must change its password at first login")
+	c.log.Warn("console: created the first account; it must change its password at first login", "username", u.Username, "password", password)
 	return nil
 }
 
